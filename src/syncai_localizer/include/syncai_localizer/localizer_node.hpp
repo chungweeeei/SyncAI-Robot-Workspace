@@ -180,7 +180,7 @@ struct NodeConfig
   // the ratio is logged on every round (`loc: ... inl=`) and the value is to
   // be set from data of a site this was NOT mapped from, the same rule the
   // fitness thresholds follow (params/localizer_params.yaml).
-  double min_inlier_ratio = 0.0;
+  std::optional<double> min_inlier_ratio;  // <= 0 in the params (the default): nullopt, off
   // A guess from relocalize / initialpose / the INI's [initial_pose] that the
   // timer has not converged on within this long is withdrawn, and the timer
   // goes back to its previous offset + odometry. Until 2026-10 such a guess
@@ -190,9 +190,9 @@ struct NodeConfig
   // Those two still own their guesses and their own deadlines
   // (handOverAndAwait), this timeout does not touch them. <= 0 keeps the old
   // behaviour.
-  double guess_timeout_sec = 10.0;
+  std::optional<double> guess_timeout_sec{10.0};  // <= 0 in the params: nullopt, off
   // Back-off while lost (2026-10-28). A round whose align() does not converge
-  // leaves last_reg_time where it was, so the motion gate never holds a lost
+  // leaves last_reg where it was, so the motion gate never holds a lost
   // robot back: the timer retries at update_hz for as long as it stays lost,
   // and every one of those rounds runs the rough stage to its iteration cap.
   // On robot01 on 2026-10-28 that was ~1.2 cores for 750+ rounds on a CPU
@@ -223,7 +223,7 @@ struct NodeConfig
   // scans arriving (Point-LIO down or resetting, no map frame otherwise)
   // still receives one; tf2 keeps nothing for a late joiner on /tf. <= 0
   // sends every tick, the old behaviour.
-  double tf_keepalive_sec = 1.0;
+  std::optional<double> tf_keepalive_sec{1.0};  // <= 0 in the params: nullopt, off
   // Per-direction use of a registration result: GICP's correction is taken
   // only along the directions its Hessian says the scan constrained, the rest
   // stays with odometry. localizers/localizability.h has the whole argument;
@@ -301,7 +301,7 @@ struct NodeConfig
   //    DEGRADED every round.
   // health_summary_period <= 0 turns the summary off; transitions are always
   // logged.
-  double health_summary_period = 10.0;
+  std::optional<double> health_summary_period{10.0};  // <= 0 in the params: nullopt, off
   double health_window = 10.0;
   double health_max_lio_speed = 1.5;
   double health_degraded_mean_corr = 0.04;
@@ -406,10 +406,13 @@ struct NodeState
   rclcpp::Time last_send_tf_time = rclcpp::Clock().now();
   // What sendBroadCastTF last put on /tf, and when (timer thread only:
   // every caller is in timerCB), for NodeConfig::tf_keepalive_sec.
-  bool tf_sent = false;
-  builtin_interfaces::msg::Time tf_sent_stamp;
-  Pose3 tf_sent_offset;
-  std::chrono::steady_clock::time_point tf_sent_time;
+  struct SentTransform
+  {
+    builtin_interfaces::msg::Time stamp;
+    Pose3 offset;
+    std::chrono::steady_clock::time_point time;
+  };
+  std::optional<SentTransform> tf_sent;
   builtin_interfaces::msg::Time last_message_time;
   CloudType::Ptr last_cloud = std::make_shared<CloudType>();
   // The last GlobalLocConfig::accum_scans synchronised clouds, newest at the
@@ -423,38 +426,45 @@ struct NodeState
   std::string loaded_map_path;
   // What localization_status last carried (timer thread only: publishStatusIfChanged is its
   // one writer and reader), so that it is published on a change and not at the timer's rate.
-  bool status_sent = false;
-  std::string status_sent_map;
-  bool status_sent_converged = false;
-  std::uint64_t status_sent_epoch = 0;
+  struct SentStatus
+  {
+    std::string map;
+    bool converged = false;
+    std::uint64_t epoch = 0;
+  };
+  std::optional<SentStatus> status_sent;
   // The last pose file's throttle (timer thread only): what was written last, and when.
-  bool last_pose_saved = false;
-  V3D last_pose_saved_t = V3D::Zero();
-  double last_pose_saved_yaw = 0.0;
-  rclcpp::Time last_pose_saved_time{0, 0, RCL_SYSTEM_TIME};
-  // When updateHealth last judged a round LOST (wall seconds, its clock; -1 = never), before
-  // the recover hysteresis, for NodeConfig::last_pose_after_lost_sec. Timer thread only.
-  double health_last_lost = -1.0;
+  struct SavedPose
+  {
+    V3D t = V3D::Zero();
+    double yaw = 0.0;
+    rclcpp::Time time{0, 0, RCL_SYSTEM_TIME};
+  };
+  std::optional<SavedPose> last_pose_saved;
+  // When updateHealth last judged a round LOST (wall seconds, its clock), before the recover
+  // hysteresis, for NodeConfig::last_pose_after_lost_sec. Timer thread only.
+  std::optional<double> health_last_lost;
   Pose3 last_odom;    // localmap_T_body
   Pose3 last_offset;  // map_T_localmap
 
-  // Odom pose at the last *accepted* registration — the reference the motion
-  // gate measures against. Only the timer thread touches these.
-  Pose3 last_reg_odom;
-  bool has_reg = false;
-  rclcpp::Time last_reg_time{0, 0, RCL_SYSTEM_TIME};
-  // Stamp (seconds) of the scan the last accepted registration posed. The
-  // speed checks divide a distance between two scans' poses by this, never
-  // by last_reg_time: the timer's 0.2 s and the scans' spacing are not the
-  // same interval (see the jump gate in timerCB).
-  double last_reg_stamp = 0.0;
+  // The last *accepted* registration (timer thread only): what the next round's
+  // gates measure against. None before the first, when no gate applies.
+  struct Registration
+  {
+    // Odometry pose of its scan: the motion gate's reference.
+    Pose3 odom;
+    // Map-frame body pose (the projected solution, before any backstop blend): the jump
+    // gate's reference.
+    Pose3 map_body;
+    rclcpp::Time time{0, 0, RCL_SYSTEM_TIME};
+    // Stamp (seconds) of its scan. The speed checks divide a distance between two scans'
+    // poses by this, never by `time`: the timer's 0.2 s and the scans' spacing are not the
+    // same interval.
+    double stamp = 0.0;
+  };
+  std::optional<Registration> last_reg;
   // Full-rate window after a relocalize; see NodeConfig::post_reloc_settle.
   rclcpp::Time settle_until{0, 0, RCL_SYSTEM_TIME};
-
-  // Map-frame body pose of the last accepted registration (the projected
-  // solution, before any backstop blend): the jump gate's reference. Timer
-  // thread only, like last_reg_*.
-  Pose3 last_reg_map_body;
   int jump_reject_streak = 0;
 
   // guess_timeout_sec's clock (timer thread only).
@@ -477,7 +487,7 @@ struct NodeState
   //  - health_rounds: the window's rounds, oldest first (timer thread only).
   //  - lio_speeds (message_mutex): Point-LIO's speed between consecutive
   //    synchronised pairs, (wall seconds, m/s), written by syncCB.
-  //  - prev_odom_* (message_mutex): the pair those speeds are measured from;
+  //  - prev_odom (message_mutex): the pair those speeds are measured from;
   //    cleared at reset_odometry's boundary, where the odometry jumps to the
   //    origin by design.
   //  - last_pair_wall (message_mutex): when the last pair was accepted, for
@@ -486,9 +496,12 @@ struct NodeState
   //    state waiting out health_recover_sec (timer thread only).
   std::deque<HealthRound> health_rounds;
   std::deque<std::pair<double, double>> lio_speeds;
-  bool has_prev_odom = false;
-  V3D prev_odom_t = V3D::Zero();
-  double prev_odom_stamp = 0.0;
+  struct OdomSample
+  {
+    V3D t = V3D::Zero();
+    double stamp = 0.0;
+  };
+  std::optional<OdomSample> prev_odom;
   double last_pair_wall = 0.0;
   HealthHysteresis health;
   double last_health_eval = 0.0;
@@ -497,8 +510,7 @@ struct NodeState
   // The last TRUSTED registration, map_T_body: one that converged while the
   // odometry moved plausibly (NodeConfig::max_lio_speed). reset_odometry's
   // default seed. Written by the timer, read by the service (service_mutex).
-  bool has_good = false;
-  Pose3 good_map_body;
+  std::optional<Pose3> good_map_body;
 
   // reset_odometry's hold on the pipeline while Point-LIO restarts.
   //  - lio_resetting: the timer only rebroadcasts the TF, no registration,
@@ -507,7 +519,7 @@ struct NodeState
   //    run's tail is still in flight when the reset lands.
   //  - lio_boundary (message_mutex): afterwards, syncCB drops every pair
   //    stamped at or before ResetLIO's last_odom_time, the same gate pgo_node
-  //    uses. -1 until the first reset, i.e. nothing is dropped.
+  //    uses. None until the first reset, i.e. nothing is dropped.
   //  - scan_seq (message_mutex): pairs accepted so far, so the service can
   //    wait for the first one of the new run.
   //  - reset_epoch (message_mutex): bumped when a reset starts; a timer round
@@ -517,7 +529,7 @@ struct NodeState
   //    measuring LIO speed across it would read the jump as divergence.
   std::atomic<bool> lio_resetting{false};
   bool intake_paused = false;
-  double lio_boundary = -1.0;
+  std::optional<double> lio_boundary;
   uint64_t scan_seq = 0;
   uint64_t reset_epoch = 0;
   std::atomic<bool> skip_speed_check{false};
