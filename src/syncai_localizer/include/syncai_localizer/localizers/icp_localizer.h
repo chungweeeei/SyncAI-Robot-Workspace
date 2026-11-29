@@ -114,7 +114,9 @@ class ICPLocalizer
 public:
   explicit ICPLocalizer(const ICPConfig & config);
 
-  bool loadMap(const std::string & path);
+  // Reads and voxelises the PCD at `path` and makes it the target. False with `error` set when
+  // the file is missing, unreadable or has no points; the previous map is kept then.
+  bool loadMap(const std::string & path, std::string & error);
 
   void setInput(const CloudType::Ptr & cloud);
 

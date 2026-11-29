@@ -618,7 +618,7 @@ public:
     const std::shared_ptr<syncai_common::srv::IsValid::Request> request,
     std::shared_ptr<syncai_common::srv::IsValid::Response> response);
 
-  void publishMapCloud(builtin_interfaces::msg::Time & time);
+  void publishMapCloud(const builtin_interfaces::msg::Time & time);
   // The "no map" message on map_cloud, latched at a start with no map (loadInitialMap).
   void publishEmptyMapCloud();
 
@@ -672,8 +672,10 @@ private:
   // switched maps mid-round makes it stale, and nothing is written then.
   void maybeSaveLastPose(const rclcpp::Time & now, const std::string & round_map);
 
-  // loaded_map_path and its name together, after a successful loadMap.
-  void setLoadedMap(const std::string & pcd_path);
+  // Load the map at `pcd_path` and make it the one this node is on: its path and name, a new
+  // epoch, and the latched map_cloud. False with `error` set when it did not load, and then
+  // nothing changed: the previous map stays.
+  bool loadMapAndAnnounce(const std::string & pcd_path, std::string & error);
 
   // Publish localization_status when the loaded map, relocalize_check's answer or the epoch
   // differs from what was last sent. From timerCB, before its no-odometry return, so a

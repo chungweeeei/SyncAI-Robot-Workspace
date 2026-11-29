@@ -4,7 +4,6 @@
 
 #include <chrono>
 #include <cmath>
-#include <iostream>
 
 namespace
 {
@@ -93,15 +92,18 @@ ICPLocalizer::ICPLocalizer(const ICPConfig & config) : m_config(config)
   configureStage(m_refine_icp, m_config.refine, m_config);
 }
 
-bool ICPLocalizer::loadMap(const std::string & path)
+bool ICPLocalizer::loadMap(const std::string & path, std::string & error)
 {
   if (!std::filesystem::exists(path)) {
-    std::cerr << "Map file not found: " << path << std::endl;
+    error = "file not found";
     return false;
   }
   pcl::PCDReader reader;
   CloudType::Ptr cloud(new CloudType);
-  reader.read(path, *cloud);
+  if (const int status = reader.read(path, *cloud); status < 0) {
+    error = "not a readable PCD (pcl::PCDReader returned " + std::to_string(status) + ")";
+    return false;
+  }
 
   // The slow part (file IO + downsampling) works on local clouds, so align()
   // keeps running on the previous map meanwhile; only the pointer swap at the
@@ -110,7 +112,7 @@ bool ICPLocalizer::loadMap(const std::string & path)
   CloudType::Ptr rough_tgt = voxelize(cloud, m_config.rough.map_resolution);
 
   if (refine_tgt->empty() || rough_tgt->empty()) {
-    std::cerr << "Map file is empty: " << path << std::endl;
+    error = "no points (" + std::to_string(cloud->size()) + " in the file)";
     return false;
   }
 

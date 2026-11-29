@@ -216,24 +216,15 @@ void LocalizerNode::loadInitialMap()
     publishEmptyMapCloud();
     return;
   }
-  if (!std::filesystem::exists(m_config.map_path)) {
+  std::string error;
+  if (!loadMapAndAnnounce(m_config.map_path, error)) {
     RCLCPP_ERROR(
-      this->get_logger(), "map_path '%s' does not exist: starting with no map",
-      m_config.map_path.c_str());
+      this->get_logger(), "failed to load map from '%s' (%s): starting with no map",
+      m_config.map_path.c_str(), error.c_str());
     publishEmptyMapCloud();
     return;
   }
-  if (!m_localizer->loadMap(m_config.map_path)) {
-    RCLCPP_ERROR(
-      this->get_logger(), "failed to load map from '%s': starting with no map",
-      m_config.map_path.c_str());
-    publishEmptyMapCloud();
-    return;
-  }
-  setLoadedMap(m_config.map_path);
   RCLCPP_INFO(this->get_logger(), "map preloaded from %s", m_config.map_path.c_str());
-  builtin_interfaces::msg::Time stamp = this->now();
-  publishMapCloud(stamp);
 }
 
 void LocalizerNode::loadParameters()
@@ -1015,12 +1006,16 @@ void LocalizerNode::maybeSaveLastPose(const rclcpp::Time & now, const std::strin
   saved = NodeState::SavedPose{t, yaw, now};
 }
 
-void LocalizerNode::setLoadedMap(const std::string & pcd_path)
+bool LocalizerNode::loadMapAndAnnounce(const std::string & pcd_path, std::string & error)
 {
+  if (!m_localizer->loadMap(pcd_path, error)) return false;
   m_state.loaded_map_path = pcd_path;
   // relocalize queues a guess right after this, which changes the epoch again; a load with no
   // guess behind it is why onMapLoaded changes it too.
   m_estimate.onMapLoaded(mapNameFromPcdPath(pcd_path));
+  // Latched, once per load, for RViz and the console.
+  publishMapCloud(this->now());
+  return true;
 }
 
 void LocalizerNode::publishStatusIfChanged()
@@ -1327,13 +1322,13 @@ void LocalizerNode::relocCB(
   Eigen::AngleAxisd yaw_angle = Eigen::AngleAxisd(yaw, Eigen::Vector3d::UnitZ());
   Eigen::AngleAxisd roll_angle = Eigen::AngleAxisd(roll, Eigen::Vector3d::UnitX());
   Eigen::AngleAxisd pitch_angle = Eigen::AngleAxisd(pitch, Eigen::Vector3d::UnitY());
-  bool load_flag = m_localizer->loadMap(pcd_path);
-  if (!load_flag) {
+  std::string error;
+  if (!loadMapAndAnnounce(pcd_path, error)) {
     response->success = false;
-    response->message = "load map failed";
+    // "load map failed" first: it is what a caller matched on before the reason was added.
+    response->message = "load map failed: " + error;
     return;
   }
-  setLoadedMap(pcd_path);
   // The request's RAW 6-DOF pose, deliberately NOT through applyPlanarGuess: a caller that
   // knows the full pose (a bag, a test) must be able to hand it over. The price is that a flat
   // guess from a 2D source never converges on this robot's tilted mount, which is why the
@@ -1343,11 +1338,6 @@ void LocalizerNode::relocCB(
   guess.block<3, 1>(0, 3) = V3F(x, y, z);
   // Timed by the timer's guess_timeout_sec, unlike auto_localize's.
   m_estimate.queue(guess, GuessOwner::kTimer);
-
-  // This is the only place the map changes at runtime; publish it once, latched, for RViz and
-  // any other subscriber.
-  builtin_interfaces::msg::Time stamp = this->now();
-  publishMapCloud(stamp);
 
   // A receipt, not a result: registration against the new guess runs on the timer, and
   // relocalize_check is what reports whether it converged.
@@ -1377,15 +1367,13 @@ void LocalizerNode::initialPoseCB(
     RCLCPP_INFO(
       this->get_logger(), "initialpose with no map loaded: loading map from %s",
       m_config.map_path.c_str());
-    if (!m_localizer->loadMap(m_config.map_path)) {
+    std::string error;
+    if (!loadMapAndAnnounce(m_config.map_path, error)) {
       RCLCPP_WARN(
-        this->get_logger(), "initialpose ignored: failed to load map from %s",
-        m_config.map_path.c_str());
+        this->get_logger(), "initialpose ignored: failed to load map from %s (%s)",
+        m_config.map_path.c_str(), error.c_str());
       return;
     }
-    setLoadedMap(m_config.map_path);
-    builtin_interfaces::msg::Time stamp = this->now();
-    publishMapCloud(stamp);
   }
 
   if (!msg->header.frame_id.empty() && msg->header.frame_id != m_config.map_frame) {
@@ -1946,7 +1934,7 @@ void LocalizerNode::relocCheckCB(
   return;
 }
 
-void LocalizerNode::publishMapCloud(builtin_interfaces::msg::Time & time)
+void LocalizerNode::publishMapCloud(const builtin_interfaces::msg::Time & time)
 {
   // Latched: publish even when there is no subscriber right now; DDS caches it for late joiners.
   CloudType::Ptr map_cloud = m_localizer->refineMap();
