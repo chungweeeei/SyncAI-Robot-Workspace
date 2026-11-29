@@ -121,7 +121,10 @@ TEST(SatuAcc, AGaitImpactUnderTheClipIsUsed)
 {
   ImuCase c;
   const V3D acc_before = c.kf->x().acc;
-  ASSERT_TRUE(c.kf->updateIMU(c.gyro(), c.accWithZ(3.5 * kG)));
+  const ImuUpdate update = c.kf->updateIMU(c.gyro(), c.accWithZ(3.5 * kG));
+  ASSERT_TRUE(update.applied);
+  EXPECT_FALSE(update.acc_saturated);
+  EXPECT_FALSE(update.gyro_saturated);
   EXPECT_GT(c.kf->x().acc.z(), acc_before.z() + 1.0);
 }
 
@@ -131,9 +134,40 @@ TEST(SatuAcc, AClippedSampleIsDropped)
   const V3D acc_before = c.kf->x().acc;
   const V3D ba_before = c.kf->x().ba;
   // The gyro axes are still valid, so the update runs; the z axis carries nothing.
-  ASSERT_TRUE(c.kf->updateIMU(c.gyro(), c.accWithZ(kClip)));
+  const ImuUpdate update = c.kf->updateIMU(c.gyro(), c.accWithZ(kClip));
+  ASSERT_TRUE(update.applied);
+  // What the health log's `sat acc` counts: the filter's own verdict
+  EXPECT_TRUE(update.acc_saturated);
+  EXPECT_FALSE(update.gyro_saturated);
   EXPECT_EQ(c.kf->x().acc, acc_before);
   EXPECT_EQ(c.kf->x().ba, ba_before);
+}
+
+// Every axis at its clip: nothing is left to update with, and both kinds are
+// reported.
+TEST(SatuAcc, ASampleWithEveryAxisSaturatedIsNotApplied)
+{
+  ImuCase c;
+  const V3D acc_before = c.kf->x().acc;
+  const V3D omg_before = c.kf->x().omg;
+  const Config config;
+  const ImuUpdate update =
+    c.kf->updateIMU(V3D::Constant(config.satu_gyro), V3D::Constant(config.satu_acc));
+  EXPECT_FALSE(update.applied);
+  EXPECT_TRUE(update.acc_saturated);
+  EXPECT_TRUE(update.gyro_saturated);
+  EXPECT_EQ(c.kf->x().acc, acc_before);
+  EXPECT_EQ(c.kf->x().omg, omg_before);
+}
+
+// A filter nobody configured runs on Config's defaults: one set of them.
+TEST(SatuAcc, AnUnconfiguredFilterUsesConfigsThresholds)
+{
+  PointEKF kf;
+  const Config config;
+  const V3D just_under = V3D::Constant(config.satu_acc - 0.5);
+  EXPECT_FALSE(kf.updateIMU(V3D::Zero(), just_under).acc_saturated);
+  EXPECT_TRUE(kf.updateIMU(V3D::Zero(), V3D::Constant(config.satu_acc)).acc_saturated);
 }
 
 TEST(SatuAcc, ThresholdSitsBetweenTheImpactsAndTheClip)

@@ -19,15 +19,13 @@ void MapBuilder::processIMU(const IMUData & imu)
   //   delta acc => (m_x.r_wi * m_x.acc + m_x.g) * dt;
   m_kf->predictState(imu.time - m_last_state_time);
   m_kf->predictCov(imu.time - m_last_cov_time);  // The covariance matrix likewise
-  m_kf->updateIMU(imu.gyro, imu.acc);  // Correct the estimate with the IMU reading as measurement
+  // Correct the estimate with the IMU reading as measurement
+  const ImuUpdate update = m_kf->updateIMU(imu.gyro, imu.acc);
   ++m_health.imu_samples;
-  const double acc_max = imu.acc.cwiseAbs().maxCoeff();
-  const double gyro_max = imu.gyro.cwiseAbs().maxCoeff();
-  // >=, the complement of updateIMU's `< satu` keep test.
-  if (acc_max >= m_config.satu_acc) ++m_health.acc_saturated;
-  if (gyro_max >= m_config.satu_gyro) ++m_health.gyro_saturated;
-  m_health.acc_abs_max = std::max(m_health.acc_abs_max, acc_max);
-  m_health.gyro_abs_max = std::max(m_health.gyro_abs_max, gyro_max);
+  if (update.acc_saturated) ++m_health.acc_saturated;
+  if (update.gyro_saturated) ++m_health.gyro_saturated;
+  m_health.acc_abs_max = std::max(m_health.acc_abs_max, imu.acc.cwiseAbs().maxCoeff());
+  m_health.gyro_abs_max = std::max(m_health.gyro_abs_max, imu.gyro.cwiseAbs().maxCoeff());
   m_last_state_time = std::max(imu.time, m_last_state_time);
   m_last_cov_time = std::max(imu.time, m_last_cov_time);
 }

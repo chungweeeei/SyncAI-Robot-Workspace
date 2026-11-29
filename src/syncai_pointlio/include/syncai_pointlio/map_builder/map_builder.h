@@ -12,7 +12,8 @@ enum BuilderStatus {
 // lidar update's numbers and the IMU samples it fused. The IMU half exists
 // for satu_acc: the 2026-10-30 dock bag peaked at ~33 m/s^2 against
 // satu_acc 30, and an axis at or over it is dropped from the update
-// (PointEKF::updateIMU) with nothing logged. Counted with the same test.
+// (PointEKF::updateIMU) with nothing logged. Counted from what updateIMU
+// says it dropped.
 //  - imu_samples: IMU samples fused this call.
 //  - acc_saturated / gyro_saturated: of those, samples with at least one axis
 //    at or over satu_acc / satu_gyro.

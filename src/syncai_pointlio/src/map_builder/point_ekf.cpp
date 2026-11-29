@@ -82,8 +82,9 @@ void PointEKF::updateLidar(const HMatX12D & H, const Eigen::VectorXd & z, int ro
   applyUpdate(K, -z.head(rows), HP);
 }
 
-bool PointEKF::updateIMU(const V3D & gyro, const V3D & acc)
+ImuUpdate PointEKF::updateIMU(const V3D & gyro, const V3D & acc)
 {
+  ImuUpdate result;
   Eigen::Matrix<double, 6, 1> y;
   y.head<3>() = gyro - (m_x.omg + m_x.bg);
   y.tail<3>() = acc - (m_x.acc + m_x.ba);
@@ -101,6 +102,7 @@ bool PointEKF::updateIMU(const V3D & gyro, const V3D & acc)
       valid_num++;
     } else {
       y(i) = 0.0;
+      result.gyro_saturated = true;
     }
     if (std::fabs(acc(i)) < m_satu_acc) {
       H(3 + i, 18 + i) = 1.0;
@@ -108,16 +110,18 @@ bool PointEKF::updateIMU(const V3D & gyro, const V3D & acc)
       valid_num++;
     } else {
       y(3 + i) = 0.0;
+      result.acc_saturated = true;
     }
   }
-  if (valid_num == 0) return false;
+  if (valid_num == 0) return result;
 
   Eigen::Matrix<double, 6, 30> HP = H * m_P;
   Eigen::Matrix<double, 6, 6> S = HP * H.transpose();
   S.diagonal() += r_diag;
   Eigen::Matrix<double, 30, 6> K = S.ldlt().solve(HP).transpose();
   applyUpdate(K, y, HP);
-  return true;
+  result.applied = true;
+  return result;
 }
 
 void PointEKF::applyUpdate(const Eigen::MatrixXd & K, const Eigen::VectorXd & y,
