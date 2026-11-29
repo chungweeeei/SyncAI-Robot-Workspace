@@ -133,6 +133,13 @@ src/syncai_lio_bridge/
 src/syncai_camera_feeder/
 src/syncai_landmark_detection/
 
+# A repository of its own that dependencies.repos does NOT list, so no import
+# materialises or overwrites it: SyncAI-Algo-SceneReconstruction_Exp, an offline
+# research prototype (3D scene reconstruction from record/ bags, run on a
+# workstation). It is here only for the path to record/, is not a ROS package
+# (COLCON_IGNORE) and nothing in the stack depends on it.
+src/syncai_scene_recon/
+
 # Written by colcon-ros-cargo on every build that reaches an ament_cargo package
 # (a [patch.crates-io] table pointing rclrs and the message crates at install/
 # and the image's ros2-rust underlay) -- build output, not config.
