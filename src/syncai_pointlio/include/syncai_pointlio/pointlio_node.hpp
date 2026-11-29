@@ -211,9 +211,15 @@ class PointLIONode : public rclcpp::Node
 public:
   PointLIONode();
 
-  // Declares every parameter with the struct default as its default. See the
-  // definition for why these are ROS parameters and not a hand-parsed YAML.
+  // Declares every parameter, read-only, and stops the node on a value it
+  // cannot run on. See the definition for the rules and why these are ROS
+  // parameters and not a hand-parsed YAML.
   void loadParameters();
+  // loadParameters' two refusals, both by std::invalid_argument, which main()
+  // turns into one FATAL line and exit code 1: the robot's sensor parameters
+  // left unset (they have no default), and every value with no meaning.
+  void requireSensorKeys();
+  void validateConfig() const;
 
   // Subscription callbacks: buffer only, no processing. They run in
   // m_sensor_group, concurrently with timerCB / resetCB, so every touch of
@@ -285,6 +291,18 @@ public:
     std::shared_ptr<syncai_common::srv::ResetLIO::Response> response);
 
 private:
+  // One parameter, declared read-only: every one is read in loadParameters()
+  // and never again, so a set while running could only be accepted and
+  // ignored. Overrides from the params files and the launch still apply --
+  // they are what is read.
+  template <typename T>
+  T declare(const std::string & name, const T & default_value)
+  {
+    rcl_interfaces::msg::ParameterDescriptor descriptor;
+    descriptor.read_only = true;
+    return this->declare_parameter<T>(name, default_value, descriptor);
+  }
+
   rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr m_lidar_sub;
   rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr m_pc2_sub;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr m_imu_sub;
@@ -333,6 +351,9 @@ private:
   SyncPackage m_package;
   NodeConfig m_node_config;
   Config m_builder_config;
+  // t_il / r_il as declared, for validateConfig() to judge their lengths
+  std::vector<double> m_t_il_param;
+  std::vector<double> m_r_il_param;
   std::shared_ptr<PointEKF> m_kf;
   std::shared_ptr<MapBuilder> m_builder;
   std::shared_ptr<tf2_ros::TransformBroadcaster> m_tf_broadcaster;

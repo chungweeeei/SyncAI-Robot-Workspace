@@ -21,6 +21,11 @@ namespace
 constexpr double kImuGapWarnSec = 0.030;
 // See reportBacklog: one line per window, not one per skipped scan.
 constexpr double kBacklogReportSec = 5.0;
+// See requireSensorKeys: the parameters with no default.
+constexpr const char * kSensorKeys[] = {
+  "lidar_type", "imu_acc_scale", "lidar_min_range", "satu_gyro", "satu_acc", "r_il", "t_il"};
+// See validateConfig: how far r_il's R^T R may be from the identity.
+constexpr double kRotationTolerance = 1e-4;
 
 // "x, y, z, intensity": what a cloud does carry, for the errors that say a
 // field named in the params is not in it.
@@ -180,62 +185,116 @@ PointLIONode::PointLIONode() : Node("pointlio_node")
 // inject the robot_id prefix. Declaring them properly is what lets the launch
 // layer the two robot_id-dependent frame names on top of the shared file.
 //
-// The defaults below deliberately repeat the struct defaults (NodeConfig here,
-// Config in map_builder/commons.h) so a missing key degrades exactly the way
-// running the node without any params file does, instead of throwing.
+// Three rules, the same for every parameter (2026-11-29):
+//  - Read once, here, and read-only from then on (declare()). Nothing in the
+//    node re-reads a parameter, so a `ros2 param set` used to answer
+//    "successful" and change nothing; now it is refused.
+//  - The defaults repeat the struct defaults (NodeConfig here, Config in
+//    map_builder/commons.h), so a key missing from the params file is the
+//    value a node run without one has -- EXCEPT the robot's sensors
+//    (kSensorKeys), which have no default to fall back to: see
+//    requireSensorKeys().
+//  - A value the node cannot run on stops it (validateConfig()), with the
+//    parameter's name, the value and what is allowed. Until then some were
+//    refused, some replaced by a fallback after an ERROR, and some not
+//    looked at -- a lidar_filter_num of 0 divided by zero in the Livox
+//    converter, a batch_max_points of 0 never left processGroup's loop.
 void PointLIONode::loadParameters()
 {
+  requireSensorKeys();
+
   // Frame names. TF frame ids are NOT namespaced by ROS, so the launch file
   // overrides both with the <robot_id>/ prefix; these are only the fallbacks
   // for running pointlio_node bare.
-  m_node_config.body_frame = this->declare_parameter("body_frame", m_node_config.body_frame);
-  m_node_config.world_frame = this->declare_parameter("world_frame", m_node_config.world_frame);
-  m_node_config.print_time_cost =
-    this->declare_parameter("print_time_cost", m_node_config.print_time_cost);
-  m_node_config.lidar_type = this->declare_parameter("lidar_type", m_node_config.lidar_type);
+  m_node_config.body_frame = declare("body_frame", m_node_config.body_frame);
+  m_node_config.world_frame = declare("world_frame", m_node_config.world_frame);
+  m_node_config.print_time_cost = declare("print_time_cost", m_node_config.print_time_cost);
+  m_node_config.lidar_type = declare("lidar_type", m_node_config.lidar_type);
   // Input topics; NodeConfig has why they are parameters
-  m_node_config.lidar_topic = this->declare_parameter("lidar_topic", m_node_config.lidar_topic);
-  m_node_config.imu_topic = this->declare_parameter("imu_topic", m_node_config.imu_topic);
+  m_node_config.lidar_topic = declare("lidar_topic", m_node_config.lidar_topic);
+  m_node_config.imu_topic = declare("imu_topic", m_node_config.imu_topic);
   // Per-point time of a PointCloud2 lidar and the scan merger; NodeConfig has the argument
-  m_node_config.lidar_time_field =
-    this->declare_parameter("lidar_time_field", m_node_config.lidar_time_field);
-  m_node_config.merger.holdback =
-    this->declare_parameter("lidar_merge_holdback", m_node_config.merger.holdback);
-  m_node_config.merger.scan_period =
-    this->declare_parameter("lidar_scan_period", m_node_config.merger.scan_period);
+  m_node_config.lidar_time_field = declare("lidar_time_field", m_node_config.lidar_time_field);
+  m_node_config.merger.holdback = declare("lidar_merge_holdback", m_node_config.merger.holdback);
+  m_node_config.merger.scan_period = declare("lidar_scan_period", m_node_config.merger.scan_period);
   m_node_config.merger.end_tolerance =
-    this->declare_parameter("lidar_merge_end_tolerance", m_node_config.merger.end_tolerance);
+    declare("lidar_merge_end_tolerance", m_node_config.merger.end_tolerance);
   m_node_config.lidar_source_field =
-    this->declare_parameter("lidar_source_field", m_node_config.lidar_source_field);
+    declare("lidar_source_field", m_node_config.lidar_source_field);
   // Handed to the merger only with a field to read them by: the params file
   // cannot write an empty list (it has no type), so its [0] is a placeholder.
-  const std::vector<int64_t> source_bounds =
-    this->declare_parameter("lidar_source_bounds", std::vector<int64_t>{});
+  const std::vector<int64_t> source_bounds = declare("lidar_source_bounds", std::vector<int64_t>{});
   if (!m_node_config.lidar_source_field.empty()) {
     m_node_config.merger.source_bounds.assign(source_bounds.begin(), source_bounds.end());
   }
   m_node_config.merger.source_timeout =
-    this->declare_parameter("lidar_source_timeout", m_node_config.merger.source_timeout);
-  m_node_config.imu_acc_scale =
-    this->declare_parameter("imu_acc_scale", m_node_config.imu_acc_scale);
+    declare("lidar_source_timeout", m_node_config.merger.source_timeout);
+  m_node_config.imu_acc_scale = declare("imu_acc_scale", m_node_config.imu_acc_scale);
   // The backlog guard; NodeConfig has the argument.
-  m_node_config.max_lidar_backlog =
-    this->declare_parameter("max_lidar_backlog", m_node_config.max_lidar_backlog);
-  m_node_config.max_lidar_skip =
-    this->declare_parameter("max_lidar_skip", m_node_config.max_lidar_skip);
+  m_node_config.max_lidar_backlog = declare("max_lidar_backlog", m_node_config.max_lidar_backlog);
+  m_node_config.max_lidar_skip = declare("max_lidar_skip", m_node_config.max_lidar_skip);
   // The health log; NodeConfig has what each one decides.
   m_node_config.health_summary_period =
-    this->declare_parameter("health.summary_period", m_node_config.health_summary_period);
-  m_node_config.health_max_speed =
-    this->declare_parameter("health.max_speed", m_node_config.health_max_speed);
+    declare("health.summary_period", m_node_config.health_summary_period);
+  m_node_config.health_max_speed = declare("health.max_speed", m_node_config.health_max_speed);
   m_node_config.health_min_effective_ratio =
-    this->declare_parameter("health.min_effective_ratio", m_node_config.health_min_effective_ratio);
+    declare("health.min_effective_ratio", m_node_config.health_min_effective_ratio);
 
   // config for map builder
   m_builder_config.lidar_filter_num =
-    this->declare_parameter("lidar_filter_num", m_builder_config.lidar_filter_num);
-  m_node_config.dense_filter_num =
-    this->declare_parameter("dense_filter_num", m_node_config.dense_filter_num);
+    declare("lidar_filter_num", m_builder_config.lidar_filter_num);
+  m_node_config.dense_filter_num = declare("dense_filter_num", m_node_config.dense_filter_num);
+  m_builder_config.lidar_min_range = declare("lidar_min_range", m_builder_config.lidar_min_range);
+  m_builder_config.lidar_max_range = declare("lidar_max_range", m_builder_config.lidar_max_range);
+  m_builder_config.scan_resolution = declare("scan_resolution", m_builder_config.scan_resolution);
+  m_builder_config.map_resolution = declare("map_resolution", m_builder_config.map_resolution);
+  // The local map (IVoxMap)
+  m_builder_config.map_grid_resolution =
+    declare("map_grid_resolution", m_builder_config.map_grid_resolution);
+  m_builder_config.map_capacity = declare("map_capacity", m_builder_config.map_capacity);
+  m_builder_config.map_nearby = declare("map_nearby", m_builder_config.map_nearby);
+
+  // Point-LIO output model
+  m_builder_config.gyr_cov_output = declare("gyr_cov_output", m_builder_config.gyr_cov_output);
+  m_builder_config.acc_cov_output = declare("acc_cov_output", m_builder_config.acc_cov_output);
+  m_builder_config.b_gyr_cov = declare("b_gyr_cov", m_builder_config.b_gyr_cov);
+  m_builder_config.b_acc_cov = declare("b_acc_cov", m_builder_config.b_acc_cov);
+  m_builder_config.imu_meas_omg_cov =
+    declare("imu_meas_omg_cov", m_builder_config.imu_meas_omg_cov);
+  m_builder_config.imu_meas_acc_cov =
+    declare("imu_meas_acc_cov", m_builder_config.imu_meas_acc_cov);
+  m_builder_config.satu_gyro = declare("satu_gyro", m_builder_config.satu_gyro);
+  m_builder_config.satu_acc = declare("satu_acc", m_builder_config.satu_acc);
+  m_builder_config.lidar_meas_cov = declare("lidar_meas_cov", m_builder_config.lidar_meas_cov);
+  m_builder_config.plane_thr = declare("plane_thr", m_builder_config.plane_thr);
+  m_builder_config.batch_max_points =
+    declare("batch_max_points", m_builder_config.batch_max_points);
+
+  m_builder_config.imu_init_num = declare("imu_init_num", m_builder_config.imu_init_num);
+  m_builder_config.near_search_num = declare("near_search_num", m_builder_config.near_search_num);
+  m_builder_config.gravity_align = declare("gravity_align", m_builder_config.gravity_align);
+  m_builder_config.gravity_init_cov =
+    declare("gravity_init_cov", m_builder_config.gravity_init_cov);
+  m_builder_config.esti_il = declare("esti_il", m_builder_config.esti_il);
+
+  // IMU <- lidar extrinsic. Flat double arrays because ROS parameters have no
+  // nested / matrix type; validateConfig() has their lengths and that r_il is
+  // a rotation (the old yaml-cpp path indexed r_il_vec[8] unchecked).
+  m_t_il_param = declare(
+    "t_il", std::vector<double>{
+              m_builder_config.t_il.x(), m_builder_config.t_il.y(), m_builder_config.t_il.z()});
+  m_r_il_param = declare("r_il", std::vector<double>{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+  if (m_t_il_param.size() == 3) {
+    m_builder_config.t_il << m_t_il_param[0], m_t_il_param[1], m_t_il_param[2];
+  }
+  if (m_r_il_param.size() == 9) {
+    m_builder_config.r_il << m_r_il_param[0], m_r_il_param[1], m_r_il_param[2], m_r_il_param[3],
+      m_r_il_param[4], m_r_il_param[5], m_r_il_param[6], m_r_il_param[7], m_r_il_param[8];
+  }
+
+  validateConfig();
+
+  // Not an error: both clouds are still what their own strides say.
   if (
     m_node_config.dense_filter_num > 0 &&
     m_node_config.dense_filter_num < m_builder_config.lidar_filter_num &&
@@ -246,103 +305,132 @@ void PointLIONode::loadParameters()
       "will not contain every body_cloud point",
       m_node_config.dense_filter_num, m_builder_config.lidar_filter_num);
   }
-  m_builder_config.lidar_min_range =
-    this->declare_parameter("lidar_min_range", m_builder_config.lidar_min_range);
-  m_builder_config.lidar_max_range =
-    this->declare_parameter("lidar_max_range", m_builder_config.lidar_max_range);
-  m_builder_config.scan_resolution =
-    this->declare_parameter("scan_resolution", m_builder_config.scan_resolution);
-  m_builder_config.map_resolution =
-    this->declare_parameter("map_resolution", m_builder_config.map_resolution);
-  // The local map (IVoxMap). Checked here because a bad value is not an
-  // error further down: a zero resolution is a division by zero in every grid
-  // key, a capacity under one grid drops the map as it is built, and an
-  // unknown neighbourhood silently searches the point's own grid alone.
-  m_builder_config.map_grid_resolution =
-    this->declare_parameter("map_grid_resolution", m_builder_config.map_grid_resolution);
-  m_builder_config.map_capacity =
-    this->declare_parameter("map_capacity", m_builder_config.map_capacity);
-  m_builder_config.map_nearby = this->declare_parameter("map_nearby", m_builder_config.map_nearby);
-  if (!(m_builder_config.map_grid_resolution > 0.0)) {
-    RCLCPP_ERROR(
-      this->get_logger(), "[PointLIONode][%s] map_grid_resolution %.3f must be > 0; using 2.0",
-      __func__, m_builder_config.map_grid_resolution);
-    m_builder_config.map_grid_resolution = 2.0;
-  }
-  if (m_builder_config.map_capacity < 1) {
-    RCLCPP_ERROR(
-      this->get_logger(), "[PointLIONode][%s] map_capacity %d must be >= 1; using 1000000",
-      __func__, m_builder_config.map_capacity);
-    m_builder_config.map_capacity = 1000000;
-  }
-  const int nearby = m_builder_config.map_nearby;
-  if (nearby != 0 && nearby != 6 && nearby != 18 && nearby != 26) {
-    RCLCPP_ERROR(
-      this->get_logger(), "[PointLIONode][%s] map_nearby %d is not 0, 6, 18 or 26; using 6",
-      __func__, nearby);
-    m_builder_config.map_nearby = 6;
-  }
+}
 
-  // Point-LIO output model
-  m_builder_config.gyr_cov_output =
-    this->declare_parameter("gyr_cov_output", m_builder_config.gyr_cov_output);
-  m_builder_config.acc_cov_output =
-    this->declare_parameter("acc_cov_output", m_builder_config.acc_cov_output);
-  m_builder_config.b_gyr_cov = this->declare_parameter("b_gyr_cov", m_builder_config.b_gyr_cov);
-  m_builder_config.b_acc_cov = this->declare_parameter("b_acc_cov", m_builder_config.b_acc_cov);
-  m_builder_config.imu_meas_omg_cov =
-    this->declare_parameter("imu_meas_omg_cov", m_builder_config.imu_meas_omg_cov);
-  m_builder_config.imu_meas_acc_cov =
-    this->declare_parameter("imu_meas_acc_cov", m_builder_config.imu_meas_acc_cov);
-  m_builder_config.satu_gyro = this->declare_parameter("satu_gyro", m_builder_config.satu_gyro);
-  m_builder_config.satu_acc = this->declare_parameter("satu_acc", m_builder_config.satu_acc);
-  m_builder_config.lidar_meas_cov =
-    this->declare_parameter("lidar_meas_cov", m_builder_config.lidar_meas_cov);
-  m_builder_config.plane_thr = this->declare_parameter("plane_thr", m_builder_config.plane_thr);
-  m_builder_config.batch_max_points =
-    this->declare_parameter("batch_max_points", m_builder_config.batch_max_points);
+// The robot's sensors (2026-11-29): the lidar's message type, the IMU's units
+// and where it clips, the range under which a return is the robot itself, the
+// IMU <- lidar extrinsic. They live in params/models/<robot_model>.yaml only
+// (config/models/model_keys.yaml), and the struct defaults are the G23's: a
+// Lynx M20 that came up without its imu_acc_scale would read gravity as
+// ~98 m/s^2 and without its lidar_type subscribe to a message nobody sends,
+// with nothing said. The launch refuses a model with no file, and
+// test_model_overlays.py a tracked file with a key missing; this is the same
+// rule where the node itself reads them, for a file edited on the robot or
+// named by hand (model_params_file:=), which neither of those sees. All that
+// are missing are named at once.
+void PointLIONode::requireSensorKeys()
+{
+  const auto & overrides = this->get_node_parameters_interface()->get_parameter_overrides();
+  std::string missing;
+  for (const char * key : kSensorKeys) {
+    if (overrides.count(key) == 0) missing += std::string(missing.empty() ? "" : ", ") + key;
+  }
+  if (!missing.empty()) {
+    throw std::invalid_argument(
+      "the robot's sensor parameters are not set: " + missing +
+      ". They have no default (the code's values are one robot's, not this one's): start the node "
+      "through pointlio.launch.py, which loads params/models/<robot_model>.yaml, and check that "
+      "file sets every one of them");
+  }
+}
 
-  m_builder_config.imu_init_num =
-    this->declare_parameter("imu_init_num", m_builder_config.imu_init_num);
-  m_builder_config.near_search_num =
-    this->declare_parameter("near_search_num", m_builder_config.near_search_num);
-  m_builder_config.gravity_align =
-    this->declare_parameter("gravity_align", m_builder_config.gravity_align);
-  m_builder_config.gravity_init_cov =
-    this->declare_parameter("gravity_init_cov", m_builder_config.gravity_init_cov);
+// Every value the node cannot run on, named together: a crash, a loop that
+// never ends, or an estimate that is wrong with nothing to show for it. Not a
+// judgement of tuning -- a near_search_num of 3 fits every plane exactly and
+// is a poor choice, not a meaningless one. The scan merger's own values are
+// its constructor's (ScanMerger::Config::check()).
+void PointLIONode::validateConfig() const
+{
+  std::vector<std::string> problems;
+  auto require = [&problems](bool ok, const std::string & what) {
+    if (!ok) problems.push_back(what);
+  };
+  auto num = [](double v) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%g", v);
+    return std::string(buf);
+  };
+  const Config & c = m_builder_config;
+
+  // The input
+  require(
+    m_node_config.lidar_type == 0 || m_node_config.lidar_type == 1,
+    "lidar_type " + std::to_string(m_node_config.lidar_type) +
+      " must be 0 (Livox CustomMsg) or 1 (PointCloud2): anything else was read as a Livox");
+  require(
+    c.lidar_filter_num >= 1, "lidar_filter_num " + std::to_string(c.lidar_filter_num) +
+                               " must be >= 1: it is the stride raw points are kept by");
+  require(
+    c.lidar_min_range >= 0.0 && c.lidar_min_range < c.lidar_max_range,
+    "lidar_min_range " + num(c.lidar_min_range) + " and lidar_max_range " + num(c.lidar_max_range) +
+      " must be 0 <= min < max, m: otherwise no point is kept");
+  require(
+    m_node_config.imu_acc_scale > 0.0,
+    "imu_acc_scale " + num(m_node_config.imu_acc_scale) +
+      " must be > 0: it turns the IMU's units into m/s^2 (9.81 from g, 1.0 from m/s^2)");
+  require(
+    c.satu_gyro > 0.0 && c.satu_acc > 0.0,
+    "satu_gyro " + num(c.satu_gyro) + " and satu_acc " + num(c.satu_acc) +
+      " must be > 0: an axis at or over them is left out of the update, so every one would be");
+
+  // The filter
+  require(
+    c.imu_init_num >= 1, "imu_init_num " + std::to_string(c.imu_init_num) +
+                           " must be >= 1: the static init averages that many IMU samples");
+  require(
+    c.near_search_num >= 3, "near_search_num " + std::to_string(c.near_search_num) +
+                              " must be >= 3: a plane is fitted to that many map neighbours");
+  require(
+    c.batch_max_points >= 1, "batch_max_points " + std::to_string(c.batch_max_points) +
+                               " must be >= 1: it is the size a point group is updated in");
+  require(
+    c.imu_meas_omg_cov > 0.0 && c.imu_meas_acc_cov > 0.0 && c.lidar_meas_cov > 0.0,
+    "imu_meas_omg_cov " + num(c.imu_meas_omg_cov) + ", imu_meas_acc_cov " +
+      num(c.imu_meas_acc_cov) + " and lidar_meas_cov " + num(c.lidar_meas_cov) +
+      " must be > 0: a measurement with no noise makes the update's matrix singular");
   // A negative covariance would make P indefinite and the update gains meaningless.
-  if (!(m_builder_config.gravity_init_cov >= 0.0)) {
-    RCLCPP_ERROR(
-      this->get_logger(), "[PointLIONode][%s] gravity_init_cov %g must be >= 0; using 0 (g fixed)",
-      __func__, m_builder_config.gravity_init_cov);
-    m_builder_config.gravity_init_cov = 0.0;
-  }
-  m_builder_config.esti_il = this->declare_parameter("esti_il", m_builder_config.esti_il);
+  require(
+    c.gravity_init_cov >= 0.0,
+    "gravity_init_cov " + num(c.gravity_init_cov) + " must be >= 0 (0 holds gravity fixed)");
 
-  // IMU <- lidar extrinsic. Flat double arrays because ROS parameters have no
-  // nested/matrix type; the size checks matter because the old yaml-cpp path
-  // indexed r_il_vec[8] with no validation, i.e. a short list in the config
-  // was undefined behaviour rather than an error message.
-  std::vector<double> t_il_vec = this->declare_parameter<std::vector<double>>(
-    "t_il", {m_builder_config.t_il.x(), m_builder_config.t_il.y(), m_builder_config.t_il.z()});
-  std::vector<double> r_il_vec = this->declare_parameter<std::vector<double>>(
-    "r_il", {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
-  if (t_il_vec.size() == 3) {
-    m_builder_config.t_il << t_il_vec[0], t_il_vec[1], t_il_vec[2];
+  // The local map (IVoxMap): a zero resolution is a division by zero in every
+  // key, a capacity under one grid drops the map as it is built, and an
+  // unknown neighbourhood would search the point's own grid alone.
+  require(c.map_resolution > 0.0, "map_resolution " + num(c.map_resolution) + " must be > 0, m");
+  require(
+    c.map_grid_resolution > 0.0,
+    "map_grid_resolution " + num(c.map_grid_resolution) + " must be > 0, m");
+  require(
+    c.map_capacity >= 1, "map_capacity " + std::to_string(c.map_capacity) + " must be >= 1 grid");
+  require(
+    c.map_nearby == 0 || c.map_nearby == 6 || c.map_nearby == 18 || c.map_nearby == 26,
+    "map_nearby " + std::to_string(c.map_nearby) + " must be 0, 6, 18 or 26");
+
+  // The extrinsic. A matrix that is not a rotation scales or shears every
+  // point before it is matched, and the filter would only show it as a
+  // residual that never comes down: nine numbers typed by hand (the M20's are
+  // fitted, to nine decimals), so a slipped digit or a lost sign is said here.
+  // 1e-4 is a digit in the fourth decimal; a rounded rotation is ~1e-9.
+  require(
+    m_t_il_param.size() == 3,
+    "t_il needs 3 elements (x y z, m), got " + std::to_string(m_t_il_param.size()));
+  if (m_r_il_param.size() != 9) {
+    problems.push_back(
+      "r_il needs 9 elements (a row-major 3x3), got " + std::to_string(m_r_il_param.size()));
   } else {
-    RCLCPP_ERROR(
-      this->get_logger(), "[PointLIONode][%s] t_il needs 3 elements, got %zu; keeping default",
-      __func__, t_il_vec.size());
+    const double off = (c.r_il.transpose() * c.r_il - M3D::Identity()).norm();
+    const double det = c.r_il.determinant();
+    require(
+      off < kRotationTolerance && det > 0.0,
+      "r_il is not a rotation matrix: |R^T R - I| = " + num(off) + " (under " +
+        num(kRotationTolerance) + " allowed), det = " + num(det) +
+        " (+1 for a rotation) -- a mistyped digit or sign in its nine values?");
   }
-  if (r_il_vec.size() == 9) {
-    m_builder_config.r_il << r_il_vec[0], r_il_vec[1], r_il_vec[2], r_il_vec[3], r_il_vec[4],
-      r_il_vec[5], r_il_vec[6], r_il_vec[7], r_il_vec[8];
-  } else {
-    RCLCPP_ERROR(
-      this->get_logger(),
-      "[PointLIONode][%s] r_il needs 9 elements (row-major 3x3), got %zu; keeping identity",
-      __func__, r_il_vec.size());
-  }
+
+  if (problems.empty()) return;
+  std::string all = std::to_string(problems.size()) + " parameter value(s) the node cannot run on:";
+  for (const auto & p : problems) all += "\n  - " + p;
+  throw std::invalid_argument(all);
 }
 
 void PointLIONode::imuCB(const sensor_msgs::msg::Imu::SharedPtr msg)

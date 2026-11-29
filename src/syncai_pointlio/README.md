@@ -490,8 +490,36 @@ not.
 
 `params/pointlio_params.yaml`, keyed `/**/pointlio_node:` so it applies at any
 namespace. Every key is a `declare_parameter` whose default repeats the struct
-default, so a missing key degrades to the code default instead of throwing.
-The launch layers the two frame names on top.
+default, so a missing key degrades to the code default instead of throwing —
+but for the seven sensor keys below, which have none. The launch layers the two
+frame names on top.
+
+Three rules hold for every parameter since 2026-11-29:
+
+- **Read once, read-only.** Nothing re-reads a parameter after start, so a
+  `ros2 param set` is refused; it used to answer "successful" and change
+  nothing.
+- **The sensor keys must be set.** `lidar_type`, `imu_acc_scale`,
+  `lidar_min_range`, `satu_gyro`, `satu_acc`, `r_il` and `t_il` have no default:
+  the code's values are the G23's, and an M20 on them reads gravity as
+  ~98 m/s². The node names every one that is missing and does not start, so
+  `ros2 run syncai_pointlio pointlio_node` with no params file no longer runs
+  — use the launch, or pass the two files with `--params-file`.
+- **A value the node cannot run on stops it.** `pointlio_node did not start:
+  N parameter value(s) the node cannot run on:` as one FATAL, each with its
+  name, the value and what is allowed, and exit code 1: `lidar_type` not 0 or
+  1, `lidar_filter_num` / `batch_max_points` / `imu_init_num` / `map_capacity`
+  under 1, `near_search_num` under 3, `lidar_min_range` not under
+  `lidar_max_range`, `imu_acc_scale` / `satu_*` / the measurement covariances /
+  `map_resolution` / `map_grid_resolution` not above 0, a negative
+  `gravity_init_cov`, a `map_nearby` that is not 0 / 6 / 18 / 26, `t_il` /
+  `r_il` of the wrong length, and an `r_il` that is not a rotation
+  (`|RᵀR − I|` under 1e-4, determinant positive — a slipped digit in nine
+  hand-typed values). Until then some of these were replaced by a fallback
+  after an ERROR and some not looked at: a `lidar_filter_num` of 0 divided by
+  zero, a `batch_max_points` of 0 never returned. **A robot whose params were
+  edited by hand may therefore refuse to start after this change**; the FATAL
+  says which value.
 
 Between the two it loads `params/models/<robot_model>.yaml`, for the
 model the INI's `[system] robot_model` names (absent = `g23`). **Seven keys

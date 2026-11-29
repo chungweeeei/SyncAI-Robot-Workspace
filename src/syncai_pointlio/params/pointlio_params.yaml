@@ -15,8 +15,14 @@
 #
 # This is a normal ROS parameters file (loaded by pointlio.launch.py via
 # `parameters=[...]`), not a hand-parsed YAML: every key below is a parameter
-# pointlio_node declares, so `ros2 param get/set/dump` and launch-level
-# overrides all work. The `/**/pointlio_node:` wildcard key makes the file
+# pointlio_node declares, so `ros2 param get / dump` and launch-level
+# overrides work. Each is read once at start and declared read-only: a
+# `ros2 param set` is refused (until 2026-11-29 it answered "successful" and
+# changed nothing). A value the node cannot run on -- a stride or count of 0,
+# a range with min >= max, a covariance of 0, an r_il that is not a rotation
+# -- stops it at start with one FATAL naming the parameter, the value and
+# what is allowed, where some used to be replaced by a fallback and some not
+# checked. The `/**/pointlio_node:` wildcard key makes the file
 # namespace-independent — the launch runs the node at /<robot_id>/pointlio.
 #
 # Two more things are not here, on purpose:
