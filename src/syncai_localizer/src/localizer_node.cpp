@@ -227,6 +227,17 @@ void LocalizerNode::loadInitialMap()
   RCLCPP_INFO(this->get_logger(), "map preloaded from %s", m_config.map_path.c_str());
 }
 
+template <typename T>
+void LocalizerNode::param(const std::string & name, T & field)
+{
+  field = declare_parameter<T>(name, field);
+}
+
+void LocalizerNode::param(const std::string & name, std::optional<double> & field)
+{
+  field = enabledIf(declare_parameter<double>(name, field.value_or(0.0)));
+}
+
 void LocalizerNode::loadParameters()
 {
   // Standard ROS 2 parameters (params/localizer_params.yaml is the /**/localizer_node params
@@ -236,195 +247,120 @@ void LocalizerNode::loadParameters()
   // YAML::LoadFile threw, while a single missing required key raised InvalidNode — the node
   // died during construction either way. Now every parameter takes the struct's value as its
   // default, so a missing entry simply keeps that default.
-  m_config.cloud_topic = declare_parameter<std::string>("cloud_topic", m_config.cloud_topic);
-  m_config.odom_topic = declare_parameter<std::string>("odom_topic", m_config.odom_topic);
-  m_config.map_frame = declare_parameter<std::string>("map_frame", m_config.map_frame);
-  m_config.local_frame = declare_parameter<std::string>("local_frame", m_config.local_frame);
-  m_config.map_path = declare_parameter<std::string>("map_path", m_config.map_path);
-  m_config.update_hz = declare_parameter<double>("update_hz", m_config.update_hz);
+  param("cloud_topic", m_config.cloud_topic);
+  param("odom_topic", m_config.odom_topic);
+  param("map_frame", m_config.map_frame);
+  param("local_frame", m_config.local_frame);
+  param("map_path", m_config.map_path);
+  param("update_hz", m_config.update_hz);
 
   // Motion gate; see NodeConfig for what each one buys.
-  m_config.min_update_trans =
-    declare_parameter<double>("min_update_trans", m_config.min_update_trans);
-  m_config.min_update_rot = declare_parameter<double>("min_update_rot", m_config.min_update_rot);
-  m_config.max_update_interval =
-    declare_parameter<double>("max_update_interval", m_config.max_update_interval);
-  m_config.static_blend_alpha =
-    declare_parameter<double>("static_blend_alpha", m_config.static_blend_alpha);
-  m_config.post_reloc_settle =
-    declare_parameter<double>("post_reloc_settle", m_config.post_reloc_settle);
+  param("min_update_trans", m_config.min_update_trans);
+  param("min_update_rot", m_config.min_update_rot);
+  param("max_update_interval", m_config.max_update_interval);
+  param("static_blend_alpha", m_config.static_blend_alpha);
+  param("post_reloc_settle", m_config.post_reloc_settle);
 
   // The tracking round's source window, inlier gate and guess timeout; see
   // NodeConfig for what each one buys.
-  // declare_parameter<int> hands back the int64 the parameter server holds.
-  m_config.track_accum_scans = std::max(
-    1, static_cast<int>(declare_parameter<int>("track_accum_scans", m_config.track_accum_scans)));
-  m_config.min_inlier_ratio = enabledIf(
-    declare_parameter<double>("min_inlier_ratio", m_config.min_inlier_ratio.value_or(0.0)));
-  m_config.guess_timeout_sec = enabledIf(
-    declare_parameter<double>("guess_timeout_sec", m_config.guess_timeout_sec.value_or(0.0)));
+  param("track_accum_scans", m_config.track_accum_scans);
+  m_config.track_accum_scans = std::max(1, m_config.track_accum_scans);
+  param("min_inlier_ratio", m_config.min_inlier_ratio);
+  param("guess_timeout_sec", m_config.guess_timeout_sec);
   // Back-off while lost; NodeConfig has the argument.
-  m_config.lost_backoff_after_rounds = std::max(
-    1, static_cast<int>(
-         declare_parameter<int>("lost_backoff.after_rounds", m_config.lost_backoff_after_rounds)));
-  m_config.lost_backoff_interval =
-    declare_parameter<double>("lost_backoff.interval", m_config.lost_backoff_interval);
+  param("lost_backoff.after_rounds", m_config.lost_backoff_after_rounds);
+  m_config.lost_backoff_after_rounds = std::max(1, m_config.lost_backoff_after_rounds);
+  param("lost_backoff.interval", m_config.lost_backoff_interval);
   // Dedup of the 10 ms TF rebroadcast; NodeConfig has the argument.
-  m_config.tf_keepalive_sec = enabledIf(
-    declare_parameter<double>("tf_keepalive_sec", m_config.tf_keepalive_sec.value_or(0.0)));
+  param("tf_keepalive_sec", m_config.tf_keepalive_sec);
 
   // Localizability projection (localizers/localizability.h) and the jump gate;
   // NodeConfig has the rationale, the YAML the tuning state.
-  m_config.localizability.enabled =
-    declare_parameter<bool>("localizability.enabled", m_config.localizability.enabled);
-  m_config.localizability.ratio_none =
-    declare_parameter<double>("localizability.ratio_none", m_config.localizability.ratio_none);
-  m_config.localizability.ratio_partial = declare_parameter<double>(
-    "localizability.ratio_partial", m_config.localizability.ratio_partial);
-  m_config.localizability.min_eig_per_inlier = declare_parameter<double>(
-    "localizability.min_eig_per_inlier", m_config.localizability.min_eig_per_inlier);
-  m_config.localizability.partial_gain =
-    declare_parameter<double>("localizability.partial_gain", m_config.localizability.partial_gain);
-  m_config.jump_gate_enabled =
-    declare_parameter<bool>("jump_gate.enabled", m_config.jump_gate_enabled);
-  m_config.max_jump_speed =
-    declare_parameter<double>("jump_gate.max_speed", m_config.max_jump_speed);
-  m_config.max_jump_rot_speed =
-    declare_parameter<double>("jump_gate.max_rot_speed", m_config.max_jump_rot_speed);
-  m_config.jump_reject_max_streak =
-    declare_parameter<int>("jump_gate.max_reject_streak", m_config.jump_reject_max_streak);
+  param("localizability.enabled", m_config.localizability.enabled);
+  param("localizability.ratio_none", m_config.localizability.ratio_none);
+  param("localizability.ratio_partial", m_config.localizability.ratio_partial);
+  param("localizability.min_eig_per_inlier", m_config.localizability.min_eig_per_inlier);
+  param("localizability.partial_gain", m_config.localizability.partial_gain);
+  param("jump_gate.enabled", m_config.jump_gate_enabled);
+  param("jump_gate.max_speed", m_config.max_jump_speed);
+  param("jump_gate.max_rot_speed", m_config.max_jump_rot_speed);
+  param("jump_gate.max_reject_streak", m_config.jump_reject_max_streak);
 
   // reset_odometry; see NodeConfig.
-  m_config.lio_reset_service =
-    declare_parameter<std::string>("reset_odom.lio_reset_service", m_config.lio_reset_service);
-  m_config.lio_reset_timeout_sec =
-    declare_parameter<double>("reset_odom.lio_reset_timeout_sec", m_config.lio_reset_timeout_sec);
-  m_config.wait_lio_timeout_sec =
-    declare_parameter<double>("reset_odom.wait_lio_timeout_sec", m_config.wait_lio_timeout_sec);
-  m_config.converge_timeout_sec =
-    declare_parameter<double>("reset_odom.converge_timeout_sec", m_config.converge_timeout_sec);
-  m_config.max_lio_speed =
-    declare_parameter<double>("reset_odom.max_lio_speed", m_config.max_lio_speed);
+  param("reset_odom.lio_reset_service", m_config.lio_reset_service);
+  param("reset_odom.lio_reset_timeout_sec", m_config.lio_reset_timeout_sec);
+  param("reset_odom.wait_lio_timeout_sec", m_config.wait_lio_timeout_sec);
+  param("reset_odom.converge_timeout_sec", m_config.converge_timeout_sec);
+  param("reset_odom.max_lio_speed", m_config.max_lio_speed);
 
   // The health log; NodeConfig has what each one decides.
-  m_config.health_summary_period = enabledIf(declare_parameter<double>(
-    "health.summary_period", m_config.health_summary_period.value_or(0.0)));
-  m_config.health_window = declare_parameter<double>("health.window", m_config.health_window);
-  m_config.health_max_lio_speed =
-    declare_parameter<double>("health.max_lio_speed", m_config.health_max_lio_speed);
-  m_config.health_degraded_mean_corr = declare_parameter<double>(
-    "health.degraded_mean_correction", m_config.health_degraded_mean_corr);
-  m_config.health_degraded_max_corr =
-    declare_parameter<double>("health.degraded_max_correction", m_config.health_degraded_max_corr);
-  m_config.health_degraded_rejects =
-    declare_parameter<int>("health.degraded_rejects", m_config.health_degraded_rejects);
-  m_config.health_odom_timeout =
-    declare_parameter<double>("health.odom_timeout", m_config.health_odom_timeout);
-  m_config.health_recover_sec =
-    declare_parameter<double>("health.recover_sec", m_config.health_recover_sec);
+  param("health.summary_period", m_config.health_summary_period);
+  param("health.window", m_config.health_window);
+  param("health.max_lio_speed", m_config.health_max_lio_speed);
+  param("health.degraded_mean_correction", m_config.health_degraded_mean_corr);
+  param("health.degraded_max_correction", m_config.health_degraded_max_corr);
+  param("health.degraded_rejects", m_config.health_degraded_rejects);
+  param("health.odom_timeout", m_config.health_odom_timeout);
+  param("health.recover_sec", m_config.health_recover_sec);
 
   // The nested names (initial_pose.x) line up with the retired syncai_amcl's set_initial_pose /
   // initial_pose.*; both are overridden by the launch file from the [initial_pose] section of
   // system.ini, or from the last pose file when it is for the same map (localizer.launch.py).
   // Only the file gives a z (initial_pose.ground_z with use_ground_z): see applyPlanarGuess.
-  m_config.set_initial_pose =
-    declare_parameter<bool>("set_initial_pose", m_config.set_initial_pose);
-  m_config.initial_pose_x = declare_parameter<double>("initial_pose.x", m_config.initial_pose_x);
-  m_config.initial_pose_y = declare_parameter<double>("initial_pose.y", m_config.initial_pose_y);
-  m_config.initial_pose_yaw =
-    declare_parameter<double>("initial_pose.yaw", m_config.initial_pose_yaw);
-  m_config.initial_pose_use_ground_z =
-    declare_parameter<bool>("initial_pose.use_ground_z", m_config.initial_pose_use_ground_z);
-  m_config.initial_pose_ground_z =
-    declare_parameter<double>("initial_pose.ground_z", m_config.initial_pose_ground_z);
-  m_config.last_pose_file =
-    declare_parameter<std::string>("last_pose.file", m_config.last_pose_file);
-  m_config.last_pose_save_interval =
-    declare_parameter<double>("last_pose.save_interval", m_config.last_pose_save_interval);
-  m_config.last_pose_min_move =
-    declare_parameter<double>("last_pose.min_move", m_config.last_pose_min_move);
-  m_config.last_pose_min_rot =
-    declare_parameter<double>("last_pose.min_rot", m_config.last_pose_min_rot);
-  m_config.last_pose_after_lost_sec =
-    declare_parameter<double>("last_pose.after_lost_sec", m_config.last_pose_after_lost_sec);
-  m_config.lidar_height = declare_parameter<double>("lidar_height", m_config.lidar_height);
+  param("set_initial_pose", m_config.set_initial_pose);
+  param("initial_pose.x", m_config.initial_pose_x);
+  param("initial_pose.y", m_config.initial_pose_y);
+  param("initial_pose.yaw", m_config.initial_pose_yaw);
+  param("initial_pose.use_ground_z", m_config.initial_pose_use_ground_z);
+  param("initial_pose.ground_z", m_config.initial_pose_ground_z);
+  param("last_pose.file", m_config.last_pose_file);
+  param("last_pose.save_interval", m_config.last_pose_save_interval);
+  param("last_pose.min_move", m_config.last_pose_min_move);
+  param("last_pose.min_rot", m_config.last_pose_min_rot);
+  param("last_pose.after_lost_sec", m_config.last_pose_after_lost_sec);
+  param("lidar_height", m_config.lidar_height);
 
   // Common parameters of the small_gicp backend, shared by both registration stages.
-  m_localizer_config.num_threads =
-    declare_parameter<int>("num_threads", m_localizer_config.num_threads);
-  m_localizer_config.num_neighbors =
-    declare_parameter<int>("num_neighbors", m_localizer_config.num_neighbors);
+  param("num_threads", m_localizer_config.num_threads);
+  param("num_neighbors", m_localizer_config.num_neighbors);
 
-  m_localizer_config.rough.scan_resolution =
-    declare_parameter<double>("rough_scan_resolution", m_localizer_config.rough.scan_resolution);
-  m_localizer_config.rough.map_resolution =
-    declare_parameter<double>("rough_map_resolution", m_localizer_config.rough.map_resolution);
-  m_localizer_config.rough.max_iteration =
-    declare_parameter<int>("rough_max_iteration", m_localizer_config.rough.max_iteration);
-  m_localizer_config.rough.score_thresh =
-    declare_parameter<double>("rough_score_thresh", m_localizer_config.rough.score_thresh);
-  m_localizer_config.rough.rotation_eps =
-    declare_parameter<double>("rough_rotation_eps", m_localizer_config.rough.rotation_eps);
-  m_localizer_config.rough.translation_eps =
-    declare_parameter<double>("rough_translation_eps", m_localizer_config.rough.translation_eps);
-  m_localizer_config.rough.max_corr_dist =
-    declare_parameter<double>("rough_max_corr_dist", m_localizer_config.rough.max_corr_dist);
-  m_localizer_config.rough.registration_type = declare_parameter<std::string>(
-    "rough_registration_type", m_localizer_config.rough.registration_type);
-  m_localizer_config.rough.voxel_resolution =
-    declare_parameter<double>("rough_voxel_resolution", m_localizer_config.rough.voxel_resolution);
+  param("rough_scan_resolution", m_localizer_config.rough.scan_resolution);
+  param("rough_map_resolution", m_localizer_config.rough.map_resolution);
+  param("rough_max_iteration", m_localizer_config.rough.max_iteration);
+  param("rough_score_thresh", m_localizer_config.rough.score_thresh);
+  param("rough_rotation_eps", m_localizer_config.rough.rotation_eps);
+  param("rough_translation_eps", m_localizer_config.rough.translation_eps);
+  param("rough_max_corr_dist", m_localizer_config.rough.max_corr_dist);
+  param("rough_registration_type", m_localizer_config.rough.registration_type);
+  param("rough_voxel_resolution", m_localizer_config.rough.voxel_resolution);
 
-  m_localizer_config.refine.scan_resolution =
-    declare_parameter<double>("refine_scan_resolution", m_localizer_config.refine.scan_resolution);
-  m_localizer_config.refine.map_resolution =
-    declare_parameter<double>("refine_map_resolution", m_localizer_config.refine.map_resolution);
-  m_localizer_config.refine.max_iteration =
-    declare_parameter<int>("refine_max_iteration", m_localizer_config.refine.max_iteration);
-  m_localizer_config.refine.score_thresh =
-    declare_parameter<double>("refine_score_thresh", m_localizer_config.refine.score_thresh);
-  m_localizer_config.refine.rotation_eps =
-    declare_parameter<double>("refine_rotation_eps", m_localizer_config.refine.rotation_eps);
-  m_localizer_config.refine.translation_eps =
-    declare_parameter<double>("refine_translation_eps", m_localizer_config.refine.translation_eps);
-  m_localizer_config.refine.max_corr_dist =
-    declare_parameter<double>("refine_max_corr_dist", m_localizer_config.refine.max_corr_dist);
-  m_localizer_config.refine.registration_type = declare_parameter<std::string>(
-    "refine_registration_type", m_localizer_config.refine.registration_type);
-  m_localizer_config.refine.voxel_resolution = declare_parameter<double>(
-    "refine_voxel_resolution", m_localizer_config.refine.voxel_resolution);
+  param("refine_scan_resolution", m_localizer_config.refine.scan_resolution);
+  param("refine_map_resolution", m_localizer_config.refine.map_resolution);
+  param("refine_max_iteration", m_localizer_config.refine.max_iteration);
+  param("refine_score_thresh", m_localizer_config.refine.score_thresh);
+  param("refine_rotation_eps", m_localizer_config.refine.rotation_eps);
+  param("refine_translation_eps", m_localizer_config.refine.translation_eps);
+  param("refine_max_corr_dist", m_localizer_config.refine.max_corr_dist);
+  param("refine_registration_type", m_localizer_config.refine.registration_type);
+  param("refine_voxel_resolution", m_localizer_config.refine.voxel_resolution);
 
   // auto_localize's global search; see GlobalLocConfig for what each one does.
-  m_global_config.accum_scans =
-    declare_parameter<int>("auto_loc.accum_scans", m_global_config.accum_scans);
-  m_global_config.candidate_spacing =
-    declare_parameter<double>("auto_loc.candidate_spacing", m_global_config.candidate_spacing);
-  m_global_config.yaw_step_deg =
-    declare_parameter<double>("auto_loc.yaw_step_deg", m_global_config.yaw_step_deg);
-  m_global_config.coarse_scan_resolution = declare_parameter<double>(
-    "auto_loc.coarse_scan_resolution", m_global_config.coarse_scan_resolution);
-  m_global_config.coarse_max_points =
-    declare_parameter<int>("auto_loc.coarse_max_points", m_global_config.coarse_max_points);
-  m_global_config.coarse_inlier_dist =
-    declare_parameter<double>("auto_loc.coarse_inlier_dist", m_global_config.coarse_inlier_dist);
-  m_global_config.top_k = declare_parameter<int>("auto_loc.top_k", m_global_config.top_k);
-  m_global_config.rough_max_corr_dist =
-    declare_parameter<double>("auto_loc.rough_max_corr_dist", m_global_config.rough_max_corr_dist);
-  m_global_config.max_iteration =
-    declare_parameter<int>("auto_loc.max_iteration", m_global_config.max_iteration);
-  m_global_config.refine_inlier_dist =
-    declare_parameter<double>("auto_loc.refine_inlier_dist", m_global_config.refine_inlier_dist);
-  m_global_config.min_inlier_ratio =
-    declare_parameter<double>("auto_loc.min_inlier_ratio", m_global_config.min_inlier_ratio);
-  m_global_config.ambiguity_ratio =
-    declare_parameter<double>("auto_loc.ambiguity_ratio", m_global_config.ambiguity_ratio);
-  m_global_config.ambiguity_trans =
-    declare_parameter<double>("auto_loc.ambiguity_trans", m_global_config.ambiguity_trans);
-  m_global_config.ambiguity_yaw_deg =
-    declare_parameter<double>("auto_loc.ambiguity_yaw_deg", m_global_config.ambiguity_yaw_deg);
-  m_global_config.search_timeout_sec =
-    declare_parameter<double>("auto_loc.search_timeout_sec", m_global_config.search_timeout_sec);
-  m_global_config.converge_timeout_sec = declare_parameter<double>(
-    "auto_loc.converge_timeout_sec", m_global_config.converge_timeout_sec);
+  param("auto_loc.accum_scans", m_global_config.accum_scans);
+  param("auto_loc.candidate_spacing", m_global_config.candidate_spacing);
+  param("auto_loc.yaw_step_deg", m_global_config.yaw_step_deg);
+  param("auto_loc.coarse_scan_resolution", m_global_config.coarse_scan_resolution);
+  param("auto_loc.coarse_max_points", m_global_config.coarse_max_points);
+  param("auto_loc.coarse_inlier_dist", m_global_config.coarse_inlier_dist);
+  param("auto_loc.top_k", m_global_config.top_k);
+  param("auto_loc.rough_max_corr_dist", m_global_config.rough_max_corr_dist);
+  param("auto_loc.max_iteration", m_global_config.max_iteration);
+  param("auto_loc.refine_inlier_dist", m_global_config.refine_inlier_dist);
+  param("auto_loc.min_inlier_ratio", m_global_config.min_inlier_ratio);
+  param("auto_loc.ambiguity_ratio", m_global_config.ambiguity_ratio);
+  param("auto_loc.ambiguity_trans", m_global_config.ambiguity_trans);
+  param("auto_loc.ambiguity_yaw_deg", m_global_config.ambiguity_yaw_deg);
+  param("auto_loc.search_timeout_sec", m_global_config.search_timeout_sec);
+  param("auto_loc.converge_timeout_sec", m_global_config.converge_timeout_sec);
   m_global_config.accum_scans = std::max(1, m_global_config.accum_scans);
 
   // Log the instance values, so a bare run (subscribing to /pointlio/..., which nothing

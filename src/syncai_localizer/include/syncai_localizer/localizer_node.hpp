@@ -627,6 +627,12 @@ public:
   void publishEmptyMapCloud();
 
 private:
+  // Declare `name` with `field` as its default and store the value back in `field`.
+  template <typename T>
+  void param(const std::string & name, T & field);
+  // A parameter that a value <= 0 turns off: nullopt then.
+  void param(const std::string & name, std::optional<double> & field);
+
   // auto_localize's search half, shared with reset_odometry's fallback:
   // accumulate recent_scans, search poses.txt, re-apply the winner to the
   // newest odom. False with `error` set when it could not run or found nothing
