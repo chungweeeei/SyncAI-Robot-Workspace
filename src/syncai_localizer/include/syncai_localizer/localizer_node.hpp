@@ -60,6 +60,7 @@
 #include "syncai_common/srv/reset_lio.hpp"
 #include "syncai_common/srv/reset_odometry.hpp"
 #include "syncai_localizer/localizers/commons.h"
+#include "syncai_localizer/localizers/estimate_state.h"
 #include "syncai_localizer/localizers/global_localizer.h"
 #include "syncai_localizer/localizers/icp_localizer.h"
 #include "syncai_localizer/localizers/last_pose_store.h"
@@ -352,8 +353,6 @@ struct NodeState
   std::mutex service_mutex;
 
   bool message_received = false;
-  bool service_received = false;
-  bool localize_success = false;
   // The start pose from config has not been applied yet. Only the timer thread touches it (set
   // during construction, then read and written only in timerCB once spin has started), so it
   // needs no lock.
@@ -377,23 +376,6 @@ struct NodeState
   // during construction and on the services' callback group, and only read on
   // that group, so it needs no lock.
   std::string loaded_map_path;
-  // loaded_map_path's map name (mapNameFromPcdPath), for the last pose file. Unlike the path
-  // it is read on the timer thread too, so it is written and read under service_mutex.
-  std::string loaded_map_name;
-  // A guess (the boot one, initialpose, relocalize, auto_localize, reset_odometry) has
-  // converged on the loaded map since it was loaded (service_mutex). A guess that is withdrawn
-  // leaves it as it was. Until it is true nothing is written to the last pose file.
-  bool pose_established = false;
-  // Names the estimate for localization_status (service_mutex): it changes whenever the
-  // estimate stops being the one an operator could have confirmed -- a map is loaded
-  // (setLoadedMap), or a guess is queued, which is every place localize_success is cleared.
-  // syncai_robot_state remembers the value a confirmation was given at and withdraws it on any
-  // other, so there is no event for it to miss and nothing here knows about confirmations.
-  //
-  // Seeded from the wall clock in the constructor rather than counted from zero: boot, map
-  // load, boot guess reaches the same count on every run, and a confirmation would then
-  // survive a restarted localizer.
-  std::uint64_t pose_epoch = 0;
   // What localization_status last carried (timer thread only: publishStatusIfChanged is its
   // one writer and reader), so that it is published on a change and not at the timer's rate.
   bool status_sent = false;
@@ -412,7 +394,6 @@ struct NodeState
   V3D last_t;                           // localmap_body_t
   M3D last_offset_r = M3D::Identity();  // map_localmap_r
   V3D last_offset_t = V3D::Zero();      // map_localmap_t
-  M4F initial_guess = M4F::Identity();
 
   // Odom pose at the last *accepted* registration — the reference the motion
   // gate measures against. Only the timer thread touches these.
@@ -446,11 +427,6 @@ struct NodeState
   // align() clears the streak, whatever the gates after it decide.
   int not_converged_streak = 0;
   rclcpp::Time last_not_converged_time{0, 0, RCL_SYSTEM_TIME};
-  // service_mutex. True while the pending guess belongs to auto_localize /
-  // reset_odometry, which withdraw it on their own deadline
-  // (handOverAndAwait); the timer's guess_timeout_sec leaves such a guess
-  // alone. relocalize / initialpose / the INI guess set it false.
-  bool guess_owned_by_service = false;
 
   // Round counters (timer thread only), summarised in one `loc stats:` log
   // line a minute so a replay's acceptance rate can be read off the log
@@ -638,13 +614,16 @@ private:
   // loaded_map_path and its name together, after a successful loadMap.
   void setLoadedMap(const std::string & pcd_path);
 
-  // Publish localization_status when the loaded map, relocalize_check's answer or pose_epoch
+  // Publish localization_status when the loaded map, relocalize_check's answer or the epoch
   // differs from what was last sent. From timerCB, before its no-odometry return, so a
   // localizer with no map or no odometry yet is heard from too.
   void publishStatusIfChanged();
 
   NodeConfig m_config;
   NodeState m_state;
+  // The loaded map's name, the pending guess, relocalize_check's answer and the epoch
+  // localization_status carries: written by the services, read and written by the timer.
+  EstimateState m_estimate;
 
   ICPConfig m_localizer_config;
   std::shared_ptr<ICPLocalizer> m_localizer;
@@ -675,7 +654,7 @@ private:
   rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr m_initialpose_sub;
   rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr m_map_cloud_pub;
   // Latched facts for syncai_robot_state, which owns the robot's state machine; see
-  // publishStatusIfChanged and NodeState::pose_epoch.
+  // publishStatusIfChanged and EstimateState::Snapshot::epoch.
   rclcpp::Publisher<syncai_common::msg::LocalizationStatus>::SharedPtr m_status_pub;
 };
 

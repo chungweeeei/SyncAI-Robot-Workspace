@@ -57,6 +57,7 @@ add_executable(localizer_node
   src/localizers/global_localizer.cpp
   src/localizers/localizability.cpp
   src/localizers/last_pose_store.cpp
+  src/localizers/estimate_state.cpp
 )
 target_include_directories(localizer_node PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -135,6 +136,16 @@ if(BUILD_TESTING)
   target_include_directories(test_last_pose_store PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(test_last_pose_store nlohmann_json::nlohmann_json)
+
+  # The guess the services queue and the timer accepts or withdraws
+  # (localizers/estimate_state.*): Eigen and a mutex, no node.
+  ament_add_gtest(test_estimate_state
+    test/test_estimate_state.cpp
+    src/localizers/estimate_state.cpp
+  )
+  target_include_directories(test_estimate_state PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${EIGEN3_INCLUDE_DIR})
 endif()
 
 ament_package()

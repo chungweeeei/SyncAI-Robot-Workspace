@@ -56,9 +56,17 @@ CloudType::Ptr accumulateScans(
   }
   return out;
 }
+
+// EstimateState's first epoch, from the wall clock: its constructor has why.
+std::uint64_t epochSeed()
+{
+  const auto since_epoch = std::chrono::system_clock::now().time_since_epoch();
+  return static_cast<std::uint64_t>(
+    std::chrono::duration_cast<std::chrono::nanoseconds>(since_epoch).count());
+}
 }  // namespace
 
-LocalizerNode::LocalizerNode() : Node("localizer_node")
+LocalizerNode::LocalizerNode() : Node("localizer_node"), m_estimate(epochSeed())
 {
   RCLCPP_INFO(this->get_logger(), "Localizer Node Started");
   loadParameters();
@@ -153,10 +161,6 @@ LocalizerNode::LocalizerNode() : Node("localizer_node")
   // localizer. The subscriber must ask for TRANSIENT_LOCAL too.
   m_status_pub = this->create_publisher<syncai_common::msg::LocalizationStatus>(
     "localization_status", rclcpp::QoS(1).reliable().transient_local());
-  // Before the first setLoadedMap below. See NodeState::pose_epoch for why not zero.
-  const auto since_epoch = std::chrono::system_clock::now().time_since_epoch();
-  m_state.pose_epoch = static_cast<std::uint64_t>(
-    std::chrono::duration_cast<std::chrono::nanoseconds>(since_epoch).count());
 
   // Load the map during construction. Previously only relocalize called loadMap, so an
   // initialpose sent first after a restart hit an empty target (align() returned false
@@ -493,19 +497,12 @@ void LocalizerNode::timerCB()
   const rclcpp::Time now = rclcpp::Clock().now();
 
   // Run rough + refine ICP and update the offset on success.
+  const EstimateState::Snapshot estimate = m_estimate.snapshot();
+  const std::string round_map = estimate.map;
+  bool service_pending = estimate.pending.has_value();
+  const bool service_owned = service_pending && estimate.pending->owner == GuessOwner::kService;
   M4F initial_guess = M4F::Identity();
-  bool service_pending = false;
-  bool service_owned = false;
-  std::string round_map;
-  {
-    std::lock_guard<std::mutex> lock(m_state.service_mutex);
-    round_map = m_state.loaded_map_name;
-    service_pending = m_state.service_received;
-    if (service_pending) {
-      initial_guess = m_state.initial_guess;
-      service_owned = m_state.guess_owned_by_service;
-    }
-  }
+  if (service_pending) initial_guess = estimate.pending->pose;
 
   // guess_timeout_sec (NodeConfig): a guess from relocalize / initialpose /
   // the INI that this timer cannot converge on used to be retried every round
@@ -520,14 +517,9 @@ void LocalizerNode::timerCB()
     m_state.guess_seen = initial_guess;
     m_state.guess_seen_since = now;
   } else if ((now - m_state.guess_seen_since).seconds() > m_config.guess_timeout_sec) {
-    {
-      std::lock_guard<std::mutex> lock(m_state.service_mutex);
-      // Only this guess: one that replaced it since the snapshot gets its own
-      // clock on the next round.
-      if (m_state.service_received && m_state.initial_guess == initial_guess) {
-        m_state.service_received = false;
-      }
-    }
+    // Only this guess: one that replaced it since the snapshot gets its own
+    // clock on the next round.
+    m_estimate.withdraw(initial_guess);
     m_state.guess_seen_valid = false;
     RCLCPP_WARN(
       this->get_logger(),
@@ -897,20 +889,13 @@ void LocalizerNode::timerCB()
   health_round.fitness = info.fitness_refine;
   recordHealthRound(health_round);
 
-  {
+  if (trusted) {
     std::lock_guard<std::mutex> lock(m_state.service_mutex);
-    if (trusted) {
-      m_state.has_good = true;
-      m_state.good_map_body_r = cand_r * current_local_r;
-      m_state.good_map_body_t = cand_r * current_local_t + cand_t;
-    }
-    if (!m_state.localize_success && m_state.service_received) {
-      m_state.localize_success = true;
-      m_state.service_received = false;
-      m_state.guess_owned_by_service = false;
-      m_state.pose_established = true;
-    }
+    m_state.has_good = true;
+    m_state.good_map_body_r = cand_r * current_local_r;
+    m_state.good_map_body_t = cand_r * current_local_t + cand_t;
   }
+  m_estimate.accept();
   m_state.guess_seen_valid = false;
 
   // Only an ordinary tracking round is a pose worth booting from: a service
@@ -997,19 +982,20 @@ void LocalizerNode::maybeSaveLastPose(const rclcpp::Time & now, const std::strin
   LastPose pose;
   V3D t;
   double yaw = 0.0;
+  const EstimateState::Snapshot estimate = m_estimate.snapshot();
+  // A relocalize between the round's snapshot and here: this pose was
+  // solved against the previous map (or a new guess is pending on the new
+  // one). The next round saves.
+  if (estimate.pending || estimate.map != round_map) return;
+  // Never localized on this map: rounds still run from whatever offset
+  // there is (identity at boot, after a wrong boot guess was withdrawn) and
+  // can converge in a wrong basin -- the loc_1022 replay with a boot guess
+  // 5 m out "converged" 50 s later 1 rad off. Broadcasting that is the
+  // node's behaviour before this file existed; booting from it next time
+  // must not be.
+  if (!estimate.established) return;
   {
     std::lock_guard<std::mutex> lock(m_state.service_mutex);
-    // A relocalize between the round's snapshot and here: this pose was
-    // solved against the previous map (or a new guess is pending on the new
-    // one). The next round saves.
-    if (m_state.service_received || m_state.loaded_map_name != round_map) return;
-    // Never localized on this map: rounds still run from whatever offset
-    // there is (identity at boot, after a wrong boot guess was withdrawn) and
-    // can converge in a wrong basin -- the loc_1022 replay with a boot guess
-    // 5 m out "converged" 50 s later 1 rad off. Broadcasting that is the
-    // node's behaviour before this file existed; booting from it next time
-    // must not be.
-    if (!m_state.pose_established) return;
     t = m_state.good_map_body_t;
     yaw = std::atan2(m_state.good_map_body_r(1, 0), m_state.good_map_body_r(0, 0));
   }
@@ -1073,27 +1059,17 @@ void LocalizerNode::maybeSaveLastPose(const rclcpp::Time & now, const std::strin
 void LocalizerNode::setLoadedMap(const std::string & pcd_path)
 {
   m_state.loaded_map_path = pcd_path;
-  std::lock_guard<std::mutex> lock(m_state.service_mutex);
-  m_state.loaded_map_name = mapNameFromPcdPath(pcd_path);
-  // A pose on the previous map says nothing about this one; the guess that
-  // comes with a map switch establishes it again once it converges.
-  m_state.pose_established = false;
-  // Nor does a confirmation of it (NodeState::pose_epoch). relocalize queues a guess right
-  // after this and bumps it again; a load with no guess behind it is why this one is here.
-  ++m_state.pose_epoch;
+  // relocalize queues a guess right after this, which changes the epoch again; a load with no
+  // guess behind it is why onMapLoaded changes it too.
+  m_estimate.onMapLoaded(mapNameFromPcdPath(pcd_path));
 }
 
 void LocalizerNode::publishStatusIfChanged()
 {
-  std::string map_name;
-  bool converged = false;
-  std::uint64_t epoch = 0;
-  {
-    std::lock_guard<std::mutex> lock(m_state.service_mutex);
-    map_name = m_state.loaded_map_name;
-    converged = m_state.localize_success;
-    epoch = m_state.pose_epoch;
-  }
+  const EstimateState::Snapshot estimate = m_estimate.snapshot();
+  const std::string & map_name = estimate.map;
+  const bool converged = estimate.converged;
+  const std::uint64_t epoch = estimate.epoch;
   if (
     m_state.status_sent && map_name == m_state.status_sent_map &&
     converged == m_state.status_sent_converged && epoch == m_state.status_sent_epoch) {
@@ -1226,14 +1202,10 @@ void LocalizerNode::updateHealth(double now)
       if (now - s.first <= window) lio_max = std::max(lio_max, s.second);
     }
   }
-  bool guess_pending = false, established = false;
-  std::string map_name;
-  {
-    std::lock_guard<std::mutex> lock(m_state.service_mutex);
-    guess_pending = m_state.service_received;
-    established = m_state.pose_established;
-    map_name = m_state.loaded_map_name;
-  }
+  const EstimateState::Snapshot estimate = m_estimate.snapshot();
+  const bool guess_pending = estimate.pending.has_value();
+  const bool established = estimate.established;
+  const std::string & map_name = estimate.map;
 
   // The state, first match wins, with every reason that holds.
   Health state = Health::kOk;
@@ -1529,18 +1501,11 @@ void LocalizerNode::relocCB(
   // knows the full pose (a bag, a test) must be able to hand it over. The price is that a flat
   // guess from a 2D source never converges on this robot's tilted mount, which is why the
   // backend's map switch follows this call with an initialpose publish. Keep both paths.
-  {
-    std::lock_guard<std::mutex> lock(m_state.service_mutex);
-    m_state.initial_guess.setIdentity();
-    m_state.initial_guess.block<3, 3>(0, 0) =
-      (yaw_angle * roll_angle * pitch_angle).toRotationMatrix().cast<float>();
-    m_state.initial_guess.block<3, 1>(0, 3) = V3F(x, y, z);
-    m_state.service_received = true;
-    m_state.localize_success = false;
-    ++m_state.pose_epoch;  // a new estimate is being asked for
-    // Timed by the timer's guess_timeout_sec, unlike auto_localize's.
-    m_state.guess_owned_by_service = false;
-  }
+  M4F guess = M4F::Identity();
+  guess.block<3, 3>(0, 0) = (yaw_angle * roll_angle * pitch_angle).toRotationMatrix().cast<float>();
+  guess.block<3, 1>(0, 3) = V3F(x, y, z);
+  // Timed by the timer's guess_timeout_sec, unlike auto_localize's.
+  m_estimate.queue(guess, GuessOwner::kTimer);
 
   // This is the only place the map changes at runtime; publish it once, latched, for RViz and
   // any other subscriber.
@@ -1652,15 +1617,11 @@ void LocalizerNode::applyPlanarGuess(
     guess_t.z() = *ground_z + m_config.lidar_height;
   }
 
-  std::lock_guard<std::mutex> lock(m_state.service_mutex);
-  m_state.initial_guess.setIdentity();
-  m_state.initial_guess.block<3, 3>(0, 0) = guess_r.cast<float>();
-  m_state.initial_guess.block<3, 1>(0, 3) = guess_t.cast<float>();
-  m_state.service_received = true;
-  m_state.localize_success = false;
-  ++m_state.pose_epoch;  // a new estimate is being asked for
+  M4F guess = M4F::Identity();
+  guess.block<3, 3>(0, 0) = guess_r.cast<float>();
+  guess.block<3, 1>(0, 3) = guess_t.cast<float>();
   // Timed by the timer's guess_timeout_sec, unlike auto_localize's.
-  m_state.guess_owned_by_service = false;
+  m_estimate.queue(guess, GuessOwner::kTimer);
   const char * filled_in = "roll/pitch/z from current estimate";
   if (ground_z) {
     filled_in = "z from the given ground, roll/pitch from current estimate";
@@ -1741,14 +1702,7 @@ Convergence LocalizerNode::handOverAndAwait(const M4F & guess, double timeout_se
   // initial_guess, bypasses the motion gate and opens the settle window --
   // except that this guess is owned here: the deadline below withdraws it,
   // and the timer's own guess_timeout_sec leaves it alone.
-  {
-    std::lock_guard<std::mutex> lock(m_state.service_mutex);
-    m_state.initial_guess = guess;
-    m_state.service_received = true;
-    m_state.localize_success = false;
-    ++m_state.pose_epoch;  // a new estimate is being asked for
-    m_state.guess_owned_by_service = true;
-  }
+  m_estimate.queue(guess, GuessOwner::kService);
 
   // Wait for the timer's own (converged-gated) registration against a fresh
   // scan. This is the timeout that matters most: a guess the timer cannot
@@ -1763,21 +1717,18 @@ Convergence LocalizerNode::handOverAndAwait(const M4F & guess, double timeout_se
   const auto deadline = Clock::now() + std::chrono::duration_cast<Clock::duration>(
                                          std::chrono::duration<double>(timeout_sec));
   while (rclcpp::ok()) {
-    {
-      std::lock_guard<std::mutex> lock(m_state.service_mutex);
-      if (m_state.localize_success) return Convergence::kConverged;
-      // Nothing on this callback group can replace the guess meanwhile, but
-      // the timer applies the INI's [initial_pose] once on its first odom --
-      // if that lands now, it is the newer guess and is left alone.
-      if (m_state.initial_guess != guess) return Convergence::kSuperseded;
-    }
+    if (m_estimate.snapshot().converged) return Convergence::kConverged;
+    // Nothing on this callback group can replace the guess meanwhile, but
+    // the timer applies the INI's [initial_pose] once on its first odom --
+    // if that lands now, it is the newer guess and is left alone.
+    if (!m_estimate.isLatestGuess(guess)) return Convergence::kSuperseded;
     if (bounded && Clock::now() > deadline) break;
     std::this_thread::sleep_for(50ms);
   }
 
-  std::lock_guard<std::mutex> lock(m_state.service_mutex);
-  m_state.service_received = false;
-  m_state.guess_owned_by_service = false;
+  // Only this guess, as the timer's own timeout does: one that replaced it
+  // in the last poll interval is not this call's to withdraw.
+  m_estimate.withdraw(guess);
   return Convergence::kTimedOut;
 }
 
@@ -2115,15 +2066,8 @@ void LocalizerNode::resetOdomCB(
     // The guess goes in BEFORE the timer is released, so its first round is a
     // service round (no motion gate, no blend, settle window) rather than one
     // that measures the jump to the new origin as motion.
-    {
-      std::lock_guard<std::mutex> lock(m_state.service_mutex);
-      m_state.initial_guess = guess;
-      m_state.service_received = true;
-      m_state.localize_success = false;
-      ++m_state.pose_epoch;  // a new estimate is being asked for
-      // Owned: handOverAndAwait's deadline withdraws it, not guess_timeout_sec.
-      m_state.guess_owned_by_service = true;
-    }
+    // Owned: handOverAndAwait's deadline withdraws it, not guess_timeout_sec.
+    m_estimate.queue(guess, GuessOwner::kService);
     m_state.skip_speed_check.store(true);
     m_state.lio_resetting.store(false);
     RCLCPP_INFO(
@@ -2182,11 +2126,10 @@ void LocalizerNode::relocCheckCB(
   // code 1 is a liveness probe ("is the service up?") and always answers true; anything else
   // asks the real question. This is the stack's ONLY localization-quality signal --
   // RobotState.localization_valid is TF presence, nothing more.
-  std::lock_guard<std::mutex> lock(m_state.service_mutex);
   if (request->code == 1)
     response->valid = true;
   else
-    response->valid = m_state.localize_success;
+    response->valid = m_estimate.snapshot().converged;
   return;
 }
 
