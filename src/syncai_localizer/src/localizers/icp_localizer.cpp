@@ -170,9 +170,6 @@ bool ICPLocalizer::align(M4F & guess, AlignInfo & info)
   // whether converged failed or the score did.
   const small_gicp::RegistrationResult & rough = m_rough_icp.getRegistrationResult();
   logResult("rough ", rough, rough_score);
-  info.fitness_rough = rough_score;
-  info.iters_rough = rough.iterations;
-  info.converged_rough = rough.converged;
   if (!m_rough_icp.hasConverged() || rough_score > m_config.rough.score_thresh) {
     info.elapsed_ms = msSince(t0);
     return false;
@@ -184,10 +181,7 @@ bool ICPLocalizer::align(M4F & guess, AlignInfo & info)
   info.elapsed_ms = msSince(t0);
   logResult("refine", refine, refine_score, info.elapsed_ms);
   info.fitness_refine = refine_score;
-  info.iters_refine = refine.iterations;
-  info.converged_refine = refine.converged;
   info.num_inliers = refine.num_inliers;
-  info.error = refine.error;
   info.H = refine.H;
   if (!m_refine_icp.hasConverged() || refine_score > m_config.refine.score_thresh) return false;
   guess = m_refine_icp.getFinalTransformation();

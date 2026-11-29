@@ -94,15 +94,9 @@ struct AlignInfo
   {
     return source_points == 0 ? 0.0 : static_cast<double>(num_inliers) / source_points;
   }
-  // small_gicp's own Mahalanobis residual of the refine stage.
-  double error = 0.0;
-  // pcl::Registration::getFitnessScore() of each stage (mean squared NN distance, m^2).
-  double fitness_rough = 0.0;
+  // pcl::Registration::getFitnessScore() of the refine stage (mean squared NN distance, m^2).
+  // The rest of each stage's result is in its `rough:` / `refine:` log line.
   double fitness_refine = 0.0;
-  size_t iters_rough = 0;
-  size_t iters_refine = 0;
-  bool converged_rough = false;
-  bool converged_refine = false;
   // Wall time of the whole round (both stages, including the covariance estimation of the
   // source clouds), the number update_hz has to fit. There was no measurement of this before
   // 2026-10: the "30-50 ms" in the docs dates from 2026-08.
@@ -123,7 +117,6 @@ public:
   // Rough then refine from `guess`; on success `guess` is overwritten with the refine solution.
   // `info` is filled either way.
   bool align(M4F & guess, AlignInfo & info);
-  ICPConfig & config() { return m_config; }
   CloudType::Ptr roughMap()
   {
     std::lock_guard<std::mutex> lock(m_target_mutex);
@@ -154,5 +147,4 @@ private:
   CloudType::Ptr m_rough_inp;
   CloudType::Ptr m_refine_tgt;
   CloudType::Ptr m_rough_tgt;
-  std::string m_pcd_path;
 };

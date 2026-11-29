@@ -126,8 +126,6 @@ public:
     const CloudType::Ptr & scan, const std::vector<V3D> & positions,
     const CloudType::Ptr & rough_map, const CloudType::Ptr & refine_map, Clock::time_point deadline);
 
-  const GlobalLocConfig & config() const { return m_config; }
-
 private:
   struct Tree;
 

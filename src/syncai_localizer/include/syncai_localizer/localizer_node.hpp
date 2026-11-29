@@ -561,6 +561,7 @@ class LocalizerNode : public rclcpp::Node
 public:
   LocalizerNode();
 
+private:
   // Declares every parameter with the struct default as its default. See the
   // definition for why these are ROS parameters and not a hand-parsed YAML.
   void loadParameters();
@@ -626,7 +627,6 @@ public:
   // The "no map" message on map_cloud, latched at a start with no map (loadInitialMap).
   void publishEmptyMapCloud();
 
-private:
   // Declare `name` with `field` as its default and store the value back in `field`.
   template <typename T>
   void param(const std::string & name, T & field);

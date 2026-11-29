@@ -168,14 +168,9 @@ LocalizerNode::LocalizerNode() : Node("localizer_node"), m_estimate(epochSeed())
   m_status_pub = this->create_publisher<syncai_common::msg::LocalizationStatus>(
     "localization_status", rclcpp::QoS(1).reliable().transient_local());
 
-  // Load the map during construction. Previously only relocalize called loadMap, so an
-  // initialpose sent first after a restart hit an empty target (align() returned false
-  // outright); and having every entry point do its own catch-up loadMap turned "is the map
-  // loaded" into hidden state. The launch file now guarantees map_path exists (the node is not
-  // started when the file is missing), so the map is loaded once here and relocalize /
-  // initialpose only have to deal with the guess.
-  // This must come after m_map_cloud_pub (the loaded map is published once, latched), and spin
-  // has not started yet, so a synchronous load of a few seconds blocks no callback.
+  // Load the map here, once, so relocalize and initialpose only deal with the guess. The
+  // launch passes a path that exists or "" for no map (loadInitialMap). After m_map_cloud_pub,
+  // which latches the loaded map; before spin, so a load of a few seconds blocks no callback.
   loadInitialMap();
 
   // The start pose can only be applied after the first odom (applyPlanarGuess needs the current
