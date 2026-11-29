@@ -180,6 +180,13 @@ struct HealthWindow
   double cost_ms_max = 0.0;
 };
 
+// One lidar scan waiting for the filter, whichever input it came from: its
+// start time, the filter's cloud (each point's curvature its offset from that
+// start, ms) and the dense one -- the filter's cloud itself when the dense
+// output is off. The scan merger's own output type, so its scans go into the
+// buffer as they are.
+using LidarScan = ScanMerger::Scan;
+
 struct StateData
 {
   bool lidar_pushed = false;
@@ -191,10 +198,9 @@ struct StateData
   double last_imu_time = -1.0;
 
   std::deque<IMUData> imu_buffer;
-  std::deque<std::pair<double, pcl::PointCloud<pcl::PointXYZINormal>::Ptr>> lidar_buffer;
-  // The dense cloud of each lidar_buffer entry, same index; pushed, popped and
-  // cleared together with it.
-  std::deque<pcl::PointCloud<pcl::PointXYZINormal>::Ptr> lidar_dense_buffer;
+  // Never holds a scan with no point: syncPackage reads a scan's last point
+  // for its end time (enqueueScan's callers see to it).
+  std::deque<LidarScan> lidar_buffer;
 };
 
 class PointLIONode : public rclcpp::Node
@@ -212,6 +218,25 @@ public:
   void imuCB(const sensor_msgs::msg::Imu::SharedPtr msg);
   void lidarCB(const livox_ros_driver2::msg::CustomMsg::SharedPtr msg);
   void pc2CB(const sensor_msgs::msg::PointCloud2::SharedPtr msg);
+
+  // The one way into lidar_buffer, for all three inputs (a Livox message, a
+  // PointCloud2 taken whole, a scan the merger cut). The caller holds
+  // lidar_mutex and passes a scan with at least one point. A start time
+  // before the last one's is a stream that started over (a bag played again,
+  // a driver restart): what is still buffered is the old stream's and goes.
+  void enqueueScan(LidarScan scan);
+  // pc2CB's two inputs. A cloud with per-point time is a piece of the point
+  // stream, which the merger cuts into scans; one without is a scan by
+  // itself, one moment at its header stamp.
+  void ingestStream(
+    const CloudType::Ptr & cloud, const CloudType::Ptr & dense, const std::vector<double> & times,
+    const std::vector<double> & dense_times, const std::vector<long> * sources);
+  void ingestWhole(double stamp, const CloudType::Ptr & cloud, const CloudType::Ptr & dense);
+  // A message none of whose points was kept: said (throttled) and not
+  // buffered. The filter then stands at the last scan until one with points
+  // comes -- what a lidar that sends nothing already does -- and lio_odom
+  // stops, which is what stops the robot (the costmaps' cloud goes stale).
+  void warnEmptyScan(std::size_t raw_points);
 
   // Assembles m_package from one lidar frame plus the IMU samples that cover
   // it; false while the IMU has not caught up to the end of the scan.

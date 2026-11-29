@@ -569,7 +569,8 @@ ros2 run tf2_ros tf2_echo <robot_id>/pointlio_odom <robot_id>/pointlio_body
 | Log line | Meaning |
 |---|---|
 | `Lidar input: livox_ros_driver2/CustomMsg (/robot01/livox/lidar)` | The launch's `lidar_topic` reached the node; if this says `/robot01/pointlio/lidar` the launch was bypassed (the bare fallback). The M20's reads `sensor_msgs/PointCloud2 (/LIDAR/POINTS_UDP)` |
-| `IMU Message is out of order` / `Lidar Message is out of order` | Buffer flushed after a backwards stamp (bag loop, driver restart) |
+| `IMU Message is out of order` / `Lidar Message is out of order: a scan at … s after one at … s; dropping the N still buffered` | Buffer flushed after a backwards stamp (bag loop, driver restart) |
+| `lidar message dropped: none of its N points was kept (1 in lidar_filter_num …, within lidar_min_range … .. lidar_max_range … m)` | Every point of a message was outside the range (a covered lidar, a wrong range) and it was not buffered (throttled to 1 s). The filter stands at the last scan and `lio_odom` stops until a message with points comes, as with no lidar at all — followed by `lio health: no scan processed …`. Until 2026-11-29 such a message went on as a scan with no point, whose end time was read off a point that was not there |
 | `lio health: 10 scans in 1.0 s \| pts … near … eff …` | The health log, once a second (see "The health log"); a WARN with ` -- <reasons>` when one holds |
 | `lio health: no scan processed in the last 1.0 s (status …, lidar buffer N scans, IMU buffer M samples)` | Mapping stopped getting scans: lidar 0 = none arriving, lidar > 0 = the IMU not covering them. Once, until `lio health: scans processed again` |
 | `IMU gap of N ms (samples lost before this node?)` | Two consecutive IMU stamps more than 30 ms apart (throttled to 1 s). The MID360 alone stays under ~23 ms; a gap past that is samples dropped by the driver, DDS or this node's queue — the filter coasted through it without a measurement |

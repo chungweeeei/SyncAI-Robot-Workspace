@@ -21,6 +21,15 @@ namespace
 constexpr double kImuGapWarnSec = 0.030;
 // See reportBacklog: one line per window, not one per skipped scan.
 constexpr double kBacklogReportSec = 5.0;
+
+// "x, y, z, intensity": what a cloud does carry, for the errors that say a
+// field named in the params is not in it.
+std::string fieldNames(const sensor_msgs::msg::PointCloud2 & msg)
+{
+  std::string names;
+  for (const auto & f : msg.fields) names += (names.empty() ? "" : ", ") + f.name;
+  return names;
+}
 }  // namespace
 
 PointLIONode::PointLIONode() : Node("pointlio_node")
@@ -382,27 +391,20 @@ void PointLIONode::imuCB(const sensor_msgs::msg::Imu::SharedPtr msg)
 
 void PointLIONode::lidarCB(const livox_ros_driver2::msg::CustomMsg::SharedPtr msg)
 {
-  // only use to store lidar data into data structure
   CloudType::Ptr dense;
   CloudType::Ptr cloud = Utils::livox2PCL(
     msg, m_builder_config.lidar_filter_num, m_builder_config.lidar_min_range,
     m_builder_config.lidar_max_range, m_node_config.dense_filter_num, &dense);
-  std::lock_guard<std::mutex> lock(m_state_data.lidar_mutex);
-  double timestamp = Utils::getSec(msg->header);
-  if (timestamp < m_state_data.last_lidar_time) {
-    RCLCPP_WARN(this->get_logger(), "Lidar Message is out of order");
-    std::deque<std::pair<double, pcl::PointCloud<pcl::PointXYZINormal>::Ptr>>().swap(
-      m_state_data.lidar_buffer);
-    m_state_data.lidar_dense_buffer.clear();
+  if (cloud->empty()) {
+    warnEmptyScan(msg->point_num);
+    return;
   }
-  m_state_data.lidar_buffer.emplace_back(timestamp, cloud);
-  m_state_data.lidar_dense_buffer.push_back(dense);
-  m_state_data.last_lidar_time = timestamp;
+  std::lock_guard<std::mutex> lock(m_state_data.lidar_mutex);
+  enqueueScan(LidarScan{Utils::getSec(msg->header), cloud, dense});
 }
 
 void PointLIONode::pc2CB(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
 {
-  // CloudType => pcl::PointCloud<pcl::PointXYZINormal>
   CloudType::Ptr dense;
   std::vector<double> times, dense_times;
   std::vector<long> sources;
@@ -413,104 +415,121 @@ void PointLIONode::pc2CB(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
     m_node_config.lidar_time_field, &times, &dense_times,
     want_sources ? m_node_config.lidar_source_field : std::string(),
     want_sources ? &sources : nullptr);
-  if (
-    want_sources && sources.size() != cloud->size() && !cloud->empty() &&
-    !m_source_field_missing_logged) {
+  // Before either input below: with nothing kept there is nothing for the
+  // merger to cut, and a scan with no point must not reach lidar_buffer.
+  if (cloud->empty()) {
+    warnEmptyScan(static_cast<std::size_t>(msg->width) * msg->height);
+    return;
+  }
+
+  if (want_sources && sources.size() != cloud->size() && !m_source_field_missing_logged) {
     // Named in the params and not in the cloud (or not an integer): said once.
     // The merger then sees no source move, so every one goes down after
     // lidar_source_timeout and it falls back to the fixed holdback.
-    std::string fields;
-    for (const auto & f : msg->fields) fields += (fields.empty() ? "" : ", ") + f.name;
     RCLCPP_ERROR(
       this->get_logger(),
       "[PointLIONode][%s] lidar_source_field '%s' is not an integer field of %s (its fields: "
       "%s); the lidars cannot be told apart, so every scan waits the full lidar_merge_holdback "
       "(%.0f ms)",
       __func__, m_node_config.lidar_source_field.c_str(), m_pc2_sub->get_topic_name(),
-      fields.c_str(), m_node_config.lidar_merge_holdback * 1e3);
+      fieldNames(*msg).c_str(), m_node_config.lidar_merge_holdback * 1e3);
     m_source_field_missing_logged = true;
   }
 
-  // A cloud with per-point time: not one scan but a piece of the point stream,
-  // which the merger cuts into scans by time (ScanMerger has why a message
-  // cannot be taken whole). Each scan's stamp is its window's start and its
-  // points' curvature their own offset into it, what lidarCB hands on for a
-  // Livox.
-  if (m_scan_merger && times.size() == cloud->size() && !cloud->empty()) {
-    std::lock_guard<std::mutex> lock(m_state_data.lidar_mutex);
-    std::vector<syncai_pointlio::ScanMerger::Scan> scans;
-    syncai_pointlio::ScanMerger::Timed dense_in;
-    if (dense != cloud && dense_times.size() == dense->size()) dense_in = {dense, &dense_times};
-    syncai_pointlio::ScanMerger::Timed sparse_in{cloud, &times};
-    if (want_sources) sparse_in.sources = &sources;
-    m_scan_merger->add(sparse_in, dense_in, scans);
-    for (const auto & e : m_scan_merger->takeEvents()) {
-      if (e.up) {
-        RCLCPP_INFO(
-          this->get_logger(),
-          "[PointLIONode][%s] lidar %s is back after %.1f s without points; scans wait for it "
-          "again",
-          __func__, sourceName(e.source).c_str(), e.seconds);
-      } else {
-        RCLCPP_WARN(
-          this->get_logger(),
-          "[PointLIONode][%s] lidar %s: its newest point is %.2f s behind the newest of all "
-          "(lidar_source_timeout %.2f s); scans no longer wait for it and are made without it "
-          "until it is back -- is that lidar running?",
-          __func__, sourceName(e.source).c_str(), e.seconds, m_node_config.lidar_source_timeout);
-      }
-    }
-    for (auto & scan : scans) {
-      if (scan.start_time < m_state_data.last_lidar_time) {
-        // The merger started over on older times (a bag played again): what
-        // is still buffered is the old stream's, as in the whole-message path
-        // below.
-        RCLCPP_WARN(
-          this->get_logger(), "[PointLIONode][%s] Lidar Message is out of order", __func__);
-        std::deque<std::pair<double, pcl::PointCloud<pcl::PointXYZINormal>::Ptr>>().swap(
-          m_state_data.lidar_buffer);
-        m_state_data.lidar_dense_buffer.clear();
-      }
-      m_state_data.lidar_buffer.emplace_back(scan.start_time, scan.cloud);
-      m_state_data.lidar_dense_buffer.push_back(scan.dense);
-      m_state_data.last_lidar_time = scan.start_time;
-    }
+  if (m_scan_merger && times.size() == cloud->size()) {
+    ingestStream(cloud, dense, times, dense_times, want_sources ? &sources : nullptr);
     return;
   }
-  if (m_scan_merger && !cloud->empty() && !m_time_field_missing_logged) {
+  if (m_scan_merger && !m_time_field_missing_logged) {
     // Named in the params and not in the cloud (or not a float64): said once,
     // with what the cloud does carry, and the message is taken whole below.
-    std::string fields;
-    for (const auto & f : msg->fields) fields += (fields.empty() ? "" : ", ") + f.name;
     RCLCPP_ERROR(
       this->get_logger(),
       "[PointLIONode][%s] lidar_time_field '%s' is not a float64 field of %s (its fields: %s); "
       "every message is taken as one moment at its header stamp instead, with no motion "
       "compensation",
       __func__, m_node_config.lidar_time_field.c_str(), m_pc2_sub->get_topic_name(),
-      fields.c_str());
+      fieldNames(*msg).c_str());
     m_time_field_missing_logged = true;
   }
+  ingestWhole(Utils::getSec(msg->header), cloud, dense);
+}
 
-  // PointCloud2 with no per-point time (curvature = 0): every point in the
-  // scan shares one timestamp, so the point-by-point update degenerates into a
-  // single batch update per scan (no distortion compensation).
+// A cloud with per-point time: not one scan but a piece of the point stream,
+// which the merger cuts into scans by time (ScanMerger has why a message
+// cannot be taken whole). Each scan's stamp is its window's start and its
+// points' curvature their own offset into it, what lidarCB hands on for a
+// Livox.
+void PointLIONode::ingestStream(
+  const CloudType::Ptr & cloud, const CloudType::Ptr & dense, const std::vector<double> & times,
+  const std::vector<double> & dense_times, const std::vector<long> * sources)
+{
+  std::lock_guard<std::mutex> lock(m_state_data.lidar_mutex);
+  std::vector<syncai_pointlio::ScanMerger::Scan> scans;
+  syncai_pointlio::ScanMerger::Timed dense_in;
+  if (dense != cloud && dense_times.size() == dense->size()) dense_in = {dense, &dense_times};
+  syncai_pointlio::ScanMerger::Timed sparse_in{cloud, &times};
+  sparse_in.sources = sources;
+  m_scan_merger->add(sparse_in, dense_in, scans);
+  for (const auto & e : m_scan_merger->takeEvents()) {
+    if (e.up) {
+      RCLCPP_INFO(
+        this->get_logger(),
+        "[PointLIONode][%s] lidar %s is back after %.1f s without points; scans wait for it "
+        "again",
+        __func__, sourceName(e.source).c_str(), e.seconds);
+    } else {
+      RCLCPP_WARN(
+        this->get_logger(),
+        "[PointLIONode][%s] lidar %s: its newest point is %.2f s behind the newest of all "
+        "(lidar_source_timeout %.2f s); scans no longer wait for it and are made without it "
+        "until it is back -- is that lidar running?",
+        __func__, sourceName(e.source).c_str(), e.seconds, m_node_config.lidar_source_timeout);
+    }
+  }
+  // The merger hands on no scan without a point.
+  for (auto & scan : scans) enqueueScan(std::move(scan));
+}
+
+// A PointCloud2 with no per-point time (curvature = 0): every point in the
+// scan shares one timestamp, so the point-by-point update degenerates into a
+// single batch update per scan (no distortion compensation).
+void PointLIONode::ingestWhole(
+  double stamp, const CloudType::Ptr & cloud, const CloudType::Ptr & dense)
+{
   RCLCPP_WARN_ONCE(
     this->get_logger(),
     "[PointLIONode][%s] PointCloud2 input has no per-point time; Point-LIO degrades to "
     "one batch update per scan",
     __func__);
   std::lock_guard<std::mutex> lock(m_state_data.lidar_mutex);
-  double timestamp = Utils::getSec(msg->header);
-  if (timestamp < m_state_data.last_lidar_time) {
-    RCLCPP_WARN(this->get_logger(), "[PointLIONode][%s] Lidar Message is out of order", __func__);
-    std::deque<std::pair<double, pcl::PointCloud<pcl::PointXYZINormal>::Ptr>>().swap(
-      m_state_data.lidar_buffer);
-    m_state_data.lidar_dense_buffer.clear();
+  enqueueScan(LidarScan{stamp, cloud, dense});
+}
+
+void PointLIONode::enqueueScan(LidarScan scan)
+{
+  if (scan.start_time < m_state_data.last_lidar_time) {
+    RCLCPP_WARN(
+      this->get_logger(),
+      "[PointLIONode][%s] Lidar Message is out of order: a scan at %.3f s after one at %.3f s; "
+      "dropping the %zu still buffered",
+      __func__, scan.start_time, m_state_data.last_lidar_time, m_state_data.lidar_buffer.size());
+    m_state_data.lidar_buffer.clear();
   }
-  m_state_data.lidar_buffer.emplace_back(timestamp, cloud);
-  m_state_data.lidar_dense_buffer.push_back(dense);
-  m_state_data.last_lidar_time = timestamp;
+  m_state_data.last_lidar_time = scan.start_time;
+  m_state_data.lidar_buffer.push_back(std::move(scan));
+}
+
+void PointLIONode::warnEmptyScan(std::size_t raw_points)
+{
+  RCLCPP_WARN_THROTTLE(
+    this->get_logger(), *this->get_clock(), 1000,
+    "[PointLIONode][%s] lidar message dropped: none of its %zu points was kept (1 in "
+    "lidar_filter_num %d, within lidar_min_range %.2f .. lidar_max_range %.2f m) -- is the lidar "
+    "covered, or the range wrong? The filter stands at the last scan until one with points "
+    "comes",
+    __func__, raw_points, m_builder_config.lidar_filter_num, m_builder_config.lidar_min_range,
+    m_builder_config.lidar_max_range);
 }
 
 bool PointLIONode::syncPackage()
@@ -535,21 +554,21 @@ bool PointLIONode::syncPackage()
     // never against the wall clock, which the sensor's need not share.
     if (m_node_config.max_lidar_backlog > 0.0) {
       auto span = [this]() {
-        return m_state_data.lidar_buffer.back().first - m_state_data.lidar_buffer.front().first;
+        return m_state_data.lidar_buffer.back().start_time -
+               m_state_data.lidar_buffer.front().start_time;
       };
       m_backlog_max_seen = std::max(m_backlog_max_seen, span());
       int skipped = 0;
       while (skipped < m_node_config.max_lidar_skip && m_state_data.lidar_buffer.size() > 1 &&
              span() > m_node_config.max_lidar_backlog) {
         m_state_data.lidar_buffer.pop_front();
-        m_state_data.lidar_dense_buffer.pop_front();
         ++skipped;
       }
       m_backlog_skipped += skipped;
     }
 
-    m_package.cloud = m_state_data.lidar_buffer.front().second;
-    m_package.dense_cloud = m_state_data.lidar_dense_buffer.front();
+    m_package.cloud = m_state_data.lidar_buffer.front().cloud;
+    m_package.dense_cloud = m_state_data.lidar_buffer.front().dense;
 
     // The point cloud's curvature field holds each point's timestamp. Sorting makes the last
     // point of the cloud the latest one; otherwise it is merely the last element of the array,
@@ -558,7 +577,7 @@ bool PointLIONode::syncPackage()
       m_package.cloud->points.begin(), m_package.cloud->points.end(),
       [](PointType & p1, PointType & p2) { return p1.curvature < p2.curvature; });
 
-    m_package.cloud_start_time = m_state_data.lidar_buffer.front().first;
+    m_package.cloud_start_time = m_state_data.lidar_buffer.front().start_time;
     m_package.cloud_end_time =
       m_package.cloud_start_time + m_package.cloud->points.back().curvature / 1000.0;
     m_state_data.lidar_pushed = true;
@@ -581,7 +600,6 @@ bool PointLIONode::syncPackage()
 
   // Drop the lidar frame that has just been consumed
   m_state_data.lidar_buffer.pop_front();
-  m_state_data.lidar_dense_buffer.pop_front();
   m_state_data.lidar_pushed = false;
   return true;
 }
@@ -1041,9 +1059,7 @@ void PointLIONode::resetCB(
 
   {
     std::lock_guard<std::mutex> lock(m_state_data.lidar_mutex);
-    std::deque<std::pair<double, pcl::PointCloud<pcl::PointXYZINormal>::Ptr>>().swap(
-      m_state_data.lidar_buffer);
-    m_state_data.lidar_dense_buffer.clear();
+    std::deque<LidarScan>().swap(m_state_data.lidar_buffer);
     m_state_data.last_lidar_time = -1.0;
     // The points still waiting for their scan belong to the old run too
     if (m_scan_merger) m_scan_merger->reset();
