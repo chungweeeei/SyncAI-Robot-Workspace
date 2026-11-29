@@ -64,10 +64,12 @@
 #include "syncai_localizer/localizers/commons.h"
 #include "syncai_localizer/localizers/estimate_state.h"
 #include "syncai_localizer/localizers/global_localizer.h"
+#include "syncai_localizer/localizers/health_judge.h"
 #include "syncai_localizer/localizers/icp_localizer.h"
 #include "syncai_localizer/localizers/last_pose_store.h"
 #include "syncai_localizer/localizers/localizability.h"
 #include "syncai_localizer/localizers/pose3.h"
+#include "syncai_localizer/localizers/round_gates.h"
 
 namespace syncai_localizer
 {
@@ -307,57 +309,33 @@ struct NodeConfig
   int health_degraded_rejects = 2;
   double health_odom_timeout = 1.0;
   double health_recover_sec = 5.0;
-};
 
-// The health log's states, worst first in what they say about the TF (see
-// NodeConfig::health_*). LOCALIZING and RESETTING are expected on the way to
-// OK and are logged at INFO; entering any of the others except OK is a WARN.
-enum class Health {
-  kNoMap,        // nothing to register against: identity map -> local_frame
-  kNoOdom,       // no synchronised cloud + odom within health_odom_timeout
-  kResetting,    // reset_odometry holds the pipeline while Point-LIO restarts
-  kLocalizing,   // a guess is pending (relocalize, initialpose, boot, services)
-  kUnlocalized,  // tracking, but no guess has ever converged on this map
-  kLost,         // diverging Point-LIO, or lost_backoff's streak reached
-  kDegraded,     // tracking with large corrections or dropped rounds
-  kOk,
-};
-
-// What a round is for, decided when it is snapshotted. Every gate below asks this, never
-// "is a guess pending" and "are we settling" separately.
-enum class RoundKind {
-  kGuess,     // starts from a pending guess: no gate, no blend, no projection
-  kSettling,  // within post_reloc_settle of one: the same, from the odometry prediction
-  kTracking,  // the ordinary round
-};
-
-// How a round that reached align() ended. commitRound handles each one, and is the only place
-// that does; the `loc stats:` counters are indexed by it.
-enum class RoundOutcome {
-  kAccepted,
-  kNotConverged,
-  kLowInliers,
-  kDegenerate,
-  kJumpRejected,
-  kSuperseded,  // a reset_odometry began while it was registering: its result is dropped
-};
-constexpr std::size_t kRoundOutcomes = 6;
-
-// One registration round as the health log sees it. Timer thread only.
-struct HealthRound
-{
-  double time = 0.0;  // wall seconds, the timer's clock
-  RoundOutcome outcome = RoundOutcome::kAccepted;
-  // A guess or settle round: a discontinuity by design, so its correction
-  // and its failures say nothing about tracking quality.
-  bool guess = false;
-  // Accepted tracking rounds only: GICP's pose against the odometry
-  // prediction (m / rad), the refine inlier ratio and fitness.
-  bool has_corr = false;
-  double corr_t = 0.0;
-  double corr_r = 0.0;
-  double inlier_ratio = 0.0;
-  double fitness = 0.0;
+  // The same values as the rules in localizers/ take them.
+  MotionGateConfig motionGateConfig() const
+  {
+    return {min_update_trans, min_update_rot, max_update_interval, static_blend_alpha};
+  }
+  LostBackoffConfig lostBackoffConfig() const
+  {
+    return {lost_backoff_after_rounds, lost_backoff_interval};
+  }
+  JumpGateConfig jumpGateConfig() const
+  {
+    return {jump_gate_enabled, max_jump_speed, max_jump_rot_speed, jump_reject_max_streak};
+  }
+  HealthConfig healthConfig() const
+  {
+    HealthConfig cfg;
+    cfg.window = health_window;
+    cfg.max_lio_speed = health_max_lio_speed;
+    cfg.degraded_mean_corr = health_degraded_mean_corr;
+    cfg.degraded_max_corr = health_degraded_max_corr;
+    cfg.degraded_rejects = health_degraded_rejects;
+    cfg.odom_timeout = health_odom_timeout;
+    cfg.recover_sec = health_recover_sec;
+    cfg.lost_after_rounds = lost_backoff_after_rounds;
+    return cfg;
+  }
 };
 
 // One synchronised body cloud with the odom pose it was taken at, for
@@ -479,12 +457,8 @@ struct NodeState
   Pose3 last_reg_map_body;
   int jump_reject_streak = 0;
 
-  // guess_timeout_sec bookkeeping (timer thread only): the guess the timer is
-  // currently retrying and when it first saw it. A different guess restarts
-  // the clock; a converged round or a withdrawal clears it.
-  bool guess_seen_valid = false;
-  M4F guess_seen = M4F::Identity();
-  rclcpp::Time guess_seen_since{0, 0, RCL_SYSTEM_TIME};
+  // guess_timeout_sec's clock (timer thread only).
+  GuessTimer guess_timer;
   // lost_backoff bookkeeping (timer thread only): consecutive rounds whose
   // align() did not converge, and when the last of them ran. A converged
   // align() clears the streak, whatever the gates after it decide.
@@ -508,22 +482,15 @@ struct NodeState
   //    origin by design.
   //  - last_pair_wall (message_mutex): when the last pair was accepted, for
   //    NO_ODOM.
-  //  - health / health_since / health_reason: the state logged last, since
-  //    when, and why; candidate_* is a better state waiting out
-  //    health_recover_sec (timer thread only).
+  //  - health: the state logged last, since when and why, with the better
+  //    state waiting out health_recover_sec (timer thread only).
   std::deque<HealthRound> health_rounds;
   std::deque<std::pair<double, double>> lio_speeds;
   bool has_prev_odom = false;
   V3D prev_odom_t = V3D::Zero();
   double prev_odom_stamp = 0.0;
   double last_pair_wall = 0.0;
-  bool health_logged = false;
-  Health health = Health::kNoOdom;
-  double health_since = 0.0;
-  std::string health_reason;
-  bool health_candidate_valid = false;
-  Health health_candidate = Health::kOk;
-  double health_candidate_since = 0.0;
+  HealthHysteresis health;
   double last_health_eval = 0.0;
   double last_health_summary = 0.0;
 

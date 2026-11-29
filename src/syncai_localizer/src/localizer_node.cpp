@@ -14,6 +14,8 @@
 #include <thread>
 #include <vector>
 
+#include "syncai_localizer/localizers/str_format.h"
+
 using namespace std::chrono_literals;
 
 namespace syncai_localizer
@@ -525,16 +527,12 @@ RoundInput LocalizerNode::snapshotRound(const rclcpp::Time & now)
   // (handOverAndAwait), so only the un-owned ones are timed here. The clock
   // starts when the timer first sees a guess and restarts on a different one.
   if (!service_pending || service_owned || m_config.guess_timeout_sec <= 0.0) {
-    m_state.guess_seen_valid = false;
-  } else if (!m_state.guess_seen_valid || m_state.guess_seen != initial_guess) {
-    m_state.guess_seen_valid = true;
-    m_state.guess_seen = initial_guess;
-    m_state.guess_seen_since = now;
-  } else if ((now - m_state.guess_seen_since).seconds() > m_config.guess_timeout_sec) {
+    m_state.guess_timer.clear();
+  } else if (m_state.guess_timer.expired(
+               initial_guess, now.seconds(), m_config.guess_timeout_sec)) {
     // Only this guess: one that replaced it since the snapshot gets its own
     // clock on the next round.
     m_estimate.withdraw(initial_guess);
-    m_state.guess_seen_valid = false;
     RCLCPP_WARN(
       this->get_logger(),
       "guess withdrawn: no converged registration within %.1f s (guess_timeout_sec); back to "
@@ -613,29 +611,21 @@ std::optional<double> LocalizerNode::decideRegistration(const RoundInput & in)
   // last_send_tf_time has already moved on, so the next try is still paced
   // by update_hz underneath.
   if (
-    in.kind == RoundKind::kTracking && m_config.lost_backoff_interval > 0.0 &&
-    m_state.not_converged_streak >= m_config.lost_backoff_after_rounds &&
-    (now - m_state.last_not_converged_time).seconds() < m_config.lost_backoff_interval) {
+    in.kind == RoundKind::kTracking &&
+    lostBackoffHolds(
+      m_state.not_converged_streak, (now - m_state.last_not_converged_time).seconds(),
+      m_config.lostBackoffConfig())) {
     return std::nullopt;
   }
 
-  double alpha = 1.0;
-  if (in.kind == RoundKind::kTracking) {
-    const double moved_trans = (current_local.t - m_state.last_reg_odom.t).norm();
-    const double moved_rot = rotationAngle(current_local.r, m_state.last_reg_odom.r);
-    const bool moved =
-      moved_trans > m_config.min_update_trans || moved_rot > m_config.min_update_rot;
-    const bool stale = (now - m_state.last_reg_time).seconds() > m_config.max_update_interval;
-
-    if (m_state.has_reg && !moved && !stale) {
-      // Parked and recently registered: the correct offset is whatever we
-      // already hold. Rebroadcast it and skip GICP entirely.
-      return std::nullopt;
-    }
-    if (!moved) alpha = m_config.static_blend_alpha;
-  }
-
-  return alpha;
+  // A guess, and the settle window after one, bypass the motion gate and the blend.
+  if (in.kind != RoundKind::kTracking) return 1.0;
+  // Parked and recently registered: the correct offset is whatever we already
+  // hold, and the caller rebroadcasts it.
+  return motionGate(
+    (current_local.t - m_state.last_reg_odom.t).norm(),
+    rotationAngle(current_local.r, m_state.last_reg_odom.r),
+    (now - m_state.last_reg_time).seconds(), m_state.has_reg, m_config.motionGateConfig());
 }
 
 RoundReport LocalizerNode::runRound(const RoundInput & in)
@@ -654,8 +644,8 @@ RoundReport LocalizerNode::runRound(const RoundInput & in)
   M4F solution = in.start;  // the odometry prediction, or the service guess
   AlignInfo info;
   const bool converged = m_localizer->align(solution, info);
-  const bool backing_off = m_config.lost_backoff_interval > 0.0 &&
-                           m_state.not_converged_streak >= m_config.lost_backoff_after_rounds;
+  const bool backing_off =
+    lostBackoffActive(m_state.not_converged_streak, m_config.lostBackoffConfig());
   if (!converged) {
     // Once per streak, on the round that crosses the threshold. It may land
     // while a guess is still being tried at full rate; the back-off applies
@@ -774,27 +764,30 @@ RoundReport LocalizerNode::runRound(const RoundInput & in)
   if (
     m_config.jump_gate_enabled && m_state.has_reg && in.kind == RoundKind::kTracking &&
     !report.skip_speed) {
-    const double dt_s = std::max(report.scan_dt, 0.2);
+    const double dt_s = std::max(report.scan_dt, kJumpGateMinDt);
     const double jump_t = (map_body.t - m_state.last_reg_map_body.t).norm();
     const double jump_r = rotationAngle(map_body.r, m_state.last_reg_map_body.r);
-    if (jump_t > m_config.max_jump_speed * dt_s || jump_r > m_config.max_jump_rot_speed * dt_s) {
-      const int streak = m_state.jump_reject_streak + 1;
-      if (streak <= m_config.jump_reject_max_streak) {
+    const int rejected = m_state.jump_reject_streak;
+    switch (jumpGate(jump_t, jump_r, report.scan_dt, rejected, m_config.jumpGateConfig())) {
+      case JumpDecision::kAccept:
+        break;
+      case JumpDecision::kReject:
         RCLCPP_WARN(
           this->get_logger(),
           "jump rejected (%d/%d): body moved %.2f m / %.1f deg in %.2f s, over jump_gate.max_speed "
           "%.1f m/s / max_rot_speed %.1f rad/s; coasting on odometry",
-          streak, m_config.jump_reject_max_streak, jump_t, jump_r * 180.0 / M_PI, dt_s,
+          rejected + 1, m_config.jump_reject_max_streak, jump_t, jump_r * 180.0 / M_PI, dt_s,
           m_config.max_jump_speed, m_config.max_jump_rot_speed);
         report.outcome = RoundOutcome::kJumpRejected;
         return report;
-      }
-      RCLCPP_WARN(
-        this->get_logger(),
-        "accepting a %.2f m / %.1f deg jump after %d rejected rounds "
-        "(jump_gate.max_reject_streak): "
-        "the reference pose, not this one, is now taken to be the wrong one",
-        jump_t, jump_r * 180.0 / M_PI, streak - 1);
+      case JumpDecision::kForceAccept:
+        RCLCPP_WARN(
+          this->get_logger(),
+          "accepting a %.2f m / %.1f deg jump after %d rejected rounds "
+          "(jump_gate.max_reject_streak): "
+          "the reference pose, not this one, is now taken to be the wrong one",
+          jump_t, jump_r * 180.0 / M_PI, rejected);
+        break;
     }
   }
 
@@ -931,7 +924,7 @@ bool LocalizerNode::acceptRound(const RoundInput & in, const RoundReport & repor
   // A guess round began from in.start; a guess queued since has not been
   // registered against and is left for the next round.
   m_estimate.accept(in.kind == RoundKind::kGuess ? std::optional<M4F>(in.start) : std::nullopt);
-  m_state.guess_seen_valid = false;
+  m_state.guess_timer.clear();
 
   // Only an ordinary tracking round is a pose worth booting from: a service
   // guess and its settle window are still converging, and an untrusted round
@@ -939,71 +932,6 @@ bool LocalizerNode::acceptRound(const RoundInput & in, const RoundReport & repor
   if (trusted && in.kind == RoundKind::kTracking) maybeSaveLastPose(now, in.map);
   return true;
 }
-
-namespace
-{
-const char * healthName(Health h)
-{
-  switch (h) {
-    case Health::kNoMap:
-      return "NO_MAP";
-    case Health::kNoOdom:
-      return "NO_ODOM";
-    case Health::kResetting:
-      return "RESETTING";
-    case Health::kLocalizing:
-      return "LOCALIZING";
-    case Health::kUnlocalized:
-      return "UNLOCALIZED";
-    case Health::kLost:
-      return "LOST";
-    case Health::kDegraded:
-      return "DEGRADED";
-    case Health::kOk:
-      return "OK";
-  }
-  return "?";
-}
-
-// What a state says about the TF, for "is this change for the worse": a
-// worse state is logged at once, a better one after health_recover_sec. Equal
-// ranks switch at once too.
-int healthSeverity(Health h)
-{
-  switch (h) {
-    case Health::kOk:
-      return 0;
-    case Health::kLocalizing:
-    case Health::kResetting:
-      return 1;
-    case Health::kDegraded:
-      return 2;
-    case Health::kUnlocalized:
-    case Health::kNoMap:
-      return 3;
-    case Health::kLost:
-    case Health::kNoOdom:
-      return 4;
-  }
-  return 4;
-}
-
-// The states an operator has to act on, or at least look at: entered at WARN.
-// LOCALIZING / RESETTING are the way back and OK is the goal, so INFO.
-bool healthIsWarning(Health h)
-{
-  return h != Health::kOk && h != Health::kLocalizing && h != Health::kResetting;
-}
-
-// printf into a std::string, for the reason / summary fragments below.
-template <typename... Args>
-std::string strFormat(const char * fmt, Args... args)
-{
-  char buf[512];
-  std::snprintf(buf, sizeof(buf), fmt, args...);
-  return buf;
-}
-}  // namespace
 
 void LocalizerNode::maybeSaveLastPose(const rclcpp::Time & now, const std::string & round_map)
 {
@@ -1047,8 +975,8 @@ void LocalizerNode::maybeSaveLastPose(const rclcpp::Time & now, const std::strin
   // only a write it actually withholds is logged. The throttle is not restarted: the next
   // round that passes writes at once.
   std::string withheld;
-  if (m_state.health != Health::kOk) {
-    withheld = std::string("loc health is ") + healthName(m_state.health);
+  if (m_state.health.state() != Health::kOk) {
+    withheld = std::string("loc health is ") + healthName(m_state.health.state());
   } else if (
     m_state.health_last_lost >= 0.0 &&
     now.seconds() - m_state.health_last_lost < m_config.last_pose_after_lost_sec) {
@@ -1174,188 +1102,59 @@ void LocalizerNode::recordHealthRound(const HealthRound & round)
 // The health log (NodeConfig::health_*). Everything it reads is already kept
 // for something else -- the round outcomes, the lost_backoff streak, the
 // pending guess -- except Point-LIO's speed, which syncCB measures for it.
-// It judges, it does not act: the TF and relocalize_check are untouched.
+// The judgement is localizers/health_judge.*; this gathers what it judges and
+// writes the log.
 void LocalizerNode::updateHealth(double now)
 {
   // 5 Hz is the round rate; judging faster only re-reads the same window.
   if (now - m_state.last_health_eval < 0.2) return;
   m_state.last_health_eval = now;
 
-  const double window = m_config.health_window;
+  const HealthConfig cfg = m_config.healthConfig();
+  const double window = cfg.window;
   while (!m_state.health_rounds.empty() && now - m_state.health_rounds.front().time > window) {
     m_state.health_rounds.pop_front();
   }
 
-  // The window's rounds. Guess / settle rounds are counted apart: a pending
-  // guess is LOCALIZING whatever they did.
-  int accepted = 0, not_converged = 0, low_inliers = 0, degenerate = 0, jump_rejected = 0;
-  int guess_rounds = 0, corr_n = 0, inl_n = 0;
-  double corr_sum = 0.0, corr_max = 0.0, corr_r_max = 0.0;
-  double inl_sum = 0.0, inl_min = 1.0, fit_max = 0.0;
-  double last_accepted = -1.0;
-  for (const HealthRound & r : m_state.health_rounds) {
-    if (r.outcome == RoundOutcome::kAccepted) last_accepted = r.time;
-    if (r.guess) {
-      ++guess_rounds;
-      continue;
-    }
-    switch (r.outcome) {
-      case RoundOutcome::kAccepted:
-        ++accepted;
-        ++inl_n;
-        inl_sum += r.inlier_ratio;
-        inl_min = std::min(inl_min, r.inlier_ratio);
-        fit_max = std::max(fit_max, r.fitness);
-        if (r.has_corr) {
-          ++corr_n;
-          corr_sum += r.corr_t;
-          corr_max = std::max(corr_max, r.corr_t);
-          corr_r_max = std::max(corr_r_max, r.corr_r);
-        }
-        break;
-      case RoundOutcome::kNotConverged:
-        ++not_converged;
-        break;
-      case RoundOutcome::kLowInliers:
-        ++low_inliers;
-        break;
-      case RoundOutcome::kDegenerate:
-        ++degenerate;
-        break;
-      case RoundOutcome::kJumpRejected:
-        ++jump_rejected;
-        break;
-      case RoundOutcome::kSuperseded:
-        // Never recorded: the round's result was dropped with it.
-        break;
-    }
-  }
-  const double corr_mean = corr_n > 0 ? corr_sum / corr_n : 0.0;
-  const int rejects = not_converged + low_inliers + degenerate + jump_rejected;
-
-  double lio_max = 0.0, last_pair = 0.0;
-  bool received = false;
+  HealthInputs in;
+  in.stats = summarizeWindow(m_state.health_rounds);
+  double last_pair = 0.0;
   {
     std::lock_guard<std::mutex> lock(m_state.message_mutex);
-    received = m_state.message_received;
+    in.received = m_state.message_received;
     last_pair = m_state.last_pair_wall;
     for (const auto & s : m_state.lio_speeds) {
-      if (now - s.first <= window) lio_max = std::max(lio_max, s.second);
+      if (now - s.first <= window) in.lio_max = std::max(in.lio_max, s.second);
     }
   }
+  in.since_last_pair = now - last_pair;
   const EstimateState::Snapshot estimate = m_estimate.snapshot();
-  const bool guess_pending = estimate.pending.has_value();
-  const bool established = estimate.established;
-  const std::string & map_name = estimate.map;
+  in.guess_pending = estimate.pending.has_value();
+  in.established = estimate.established;
+  in.map = estimate.map;
+  in.map_loaded = m_localizer->isMapLoaded();
+  in.resetting = m_state.lio_resetting.load();
+  in.not_converged_streak = m_state.not_converged_streak;
+  in.odom_topic = m_config.odom_topic;
+  in.cloud_topic = m_config.cloud_topic;
 
-  // The state, first match wins, with every reason that holds.
-  Health state = Health::kOk;
-  std::string why;
-  auto add = [&why](const std::string & s) { why += (why.empty() ? "" : "; ") + s; };
-  const bool lio_fast = lio_max > m_config.health_max_lio_speed;
-  const bool streak_lost = m_state.not_converged_streak >= m_config.lost_backoff_after_rounds;
-  if (!m_localizer->isMapLoaded()) {
-    state = Health::kNoMap;
-    add("no map loaded; the identity map -> local_frame is broadcast until relocalize loads one");
-  } else if (m_state.lio_resetting.load()) {
-    state = Health::kResetting;
-    add("reset_odometry is restarting Point-LIO; no registration until it is back");
-  } else if (!received || now - last_pair > m_config.health_odom_timeout) {
-    state = Health::kNoOdom;
-    add(
-      received ? strFormat(
-                   "no cloud + odom pair for %.1f s (> health.odom_timeout %.1f s)",
-                   now - last_pair, m_config.health_odom_timeout)
-               : std::string("no cloud + odom pair received yet"));
-    add("is " + m_config.odom_topic + " / " + m_config.cloud_topic + " publishing?");
-  } else if (lio_fast) {
-    // Ahead of a pending guess: a guess registered against a diverging
-    // Point-LIO does not hold, and this is the state reset_odometry is for.
-    state = Health::kLost;
-    add(strFormat(
-      "Point-LIO moved at up to %.2f m/s in the last %.0f s (> health.max_lio_speed %.2f): "
-      "diverging? reset_odometry with the robot standing still",
-      lio_max, window, m_config.health_max_lio_speed));
-    if (streak_lost) {
-      add(strFormat("%d rounds in a row did not converge", m_state.not_converged_streak));
-    }
-  } else if (guess_pending) {
-    state = Health::kLocalizing;
-    add(strFormat(
-      "a guess is pending (relocalize / initialpose / boot pose / auto_localize / "
-      "reset_odometry); %d guess rounds in the last %.0f s",
-      guess_rounds, window));
-  } else if (streak_lost) {
-    state = Health::kLost;
-    add(strFormat(
-      "%d rounds in a row did not converge (>= lost_backoff.after_rounds %d); relocalize, or "
-      "auto_localize if the robot was carried",
-      m_state.not_converged_streak, m_config.lost_backoff_after_rounds));
-  } else if (!established) {
-    state = Health::kUnlocalized;
-    add(
-      "tracking, but no guess has converged on map '" + map_name +
-      "' since it was loaded: the pose may be in the wrong place -- set an initial pose");
-  } else {
-    if (corr_n > 0 && corr_mean > m_config.health_degraded_mean_corr) {
-      add(strFormat(
-        "correction mean %.1f cm over %d rounds (> health.degraded_mean_correction %.1f cm)",
-        corr_mean * 100.0, corr_n, m_config.health_degraded_mean_corr * 100.0));
-    }
-    if (corr_n > 0 && corr_max > m_config.health_degraded_max_corr) {
-      add(strFormat(
-        "correction max %.1f cm (> health.degraded_max_correction %.1f cm)", corr_max * 100.0,
-        m_config.health_degraded_max_corr * 100.0));
-    }
-    if (rejects >= m_config.health_degraded_rejects) {
-      add(strFormat(
-        "%d rounds dropped (not converged %d, low inliers %d, degenerate %d, jump rejected %d; "
-        ">= health.degraded_rejects %d)",
-        rejects, not_converged, low_inliers, degenerate, jump_rejected,
-        m_config.health_degraded_rejects));
-    }
-    state = why.empty() ? Health::kOk : Health::kDegraded;
-  }
-  if (state == Health::kLost) m_state.health_last_lost = now;
+  const HealthVerdict verdict = judgeHealth(in, cfg);
+  // Before the recover hysteresis: the last pose file holds off after any round
+  // judged LOST, reported or not.
+  if (verdict.state == Health::kLost) m_state.health_last_lost = now;
 
-  // Worse at once, better only once it has held health_recover_sec -- except
-  // for the event-driven states (a guess arriving, a reset starting), which
-  // are not a window edge and would only be logged late.
-  bool switch_now = false;
-  if (!m_state.health_logged) {
-    switch_now = true;
-  } else if (state == m_state.health) {
-    m_state.health_candidate_valid = false;
-    m_state.health_reason = why;
-  } else if (
-    healthSeverity(state) >= healthSeverity(m_state.health) || state == Health::kLocalizing ||
-    state == Health::kResetting) {
-    switch_now = true;
-  } else {
-    if (!m_state.health_candidate_valid || m_state.health_candidate != state) {
-      m_state.health_candidate_valid = true;
-      m_state.health_candidate = state;
-      m_state.health_candidate_since = now;
-    }
-    switch_now = now - m_state.health_candidate_since >= m_config.health_recover_sec;
-  }
-  if (switch_now) {
+  if (const auto change = m_state.health.update(verdict, now, cfg.recover_sec)) {
     const std::string from =
-      m_state.health_logged
-        ? strFormat("%s -> ", healthName(m_state.health)) +
-            strFormat("%s after %.0f s", healthName(state), now - m_state.health_since)
-        : std::string(healthName(state));
-    const std::string text = "loc health: " + from + (why.empty() ? std::string("") : ": " + why);
-    if (healthIsWarning(state)) {
+      change->from ? strFormat("%s -> ", healthName(*change->from)) +
+                       strFormat("%s after %.0f s", healthName(change->to), change->held)
+                   : std::string(healthName(change->to));
+    const std::string text =
+      "loc health: " + from + (verdict.why.empty() ? std::string("") : ": " + verdict.why);
+    if (healthIsWarning(change->to)) {
       RCLCPP_WARN(this->get_logger(), "%s", text.c_str());
     } else {
       RCLCPP_INFO(this->get_logger(), "%s", text.c_str());
     }
-    m_state.health_logged = true;
-    m_state.health = state;
-    m_state.health_since = now;
-    m_state.health_reason = why;
-    m_state.health_candidate_valid = false;
   }
 
   // The summary: the state and the window's numbers, whatever the state, so
@@ -1366,29 +1165,34 @@ void LocalizerNode::updateHealth(double now)
     return;
   }
   m_state.last_health_summary = now;
+  const WindowStats & st = in.stats;
+  const Health reported = m_state.health.state();
   const Pose3 pose = currentMapPose();
   std::string text = strFormat(
     "loc health: %s for %.0f s | last %.0f s: %d accepted, %d not converged, %d low inliers, %d "
     "degenerate, %d jump rejected, %d guess",
-    healthName(m_state.health), now - m_state.health_since, window, accepted, not_converged,
-    low_inliers, degenerate, jump_rejected, guess_rounds);
-  if (corr_n > 0) {
+    healthName(reported), now - m_state.health.since(), window, st.accepted, st.not_converged,
+    st.low_inliers, st.degenerate, st.jump_rejected, st.guess_rounds);
+  if (st.corr_n > 0) {
     text += strFormat(
-      " | correction mean %.1f cm max %.1f cm rot max %.2f deg (%d rounds)", corr_mean * 100.0,
-      corr_max * 100.0, corr_r_max * 180.0 / M_PI, corr_n);
+      " | correction mean %.1f cm max %.1f cm rot max %.2f deg (%d rounds)", st.corrMean() * 100.0,
+      st.corr_max * 100.0, st.corr_r_max * 180.0 / M_PI, st.corr_n);
   }
-  if (inl_n > 0) {
+  if (st.inl_n > 0) {
     text += strFormat(
-      " | inliers mean %.2f min %.2f, fitness max %.4f", inl_sum / inl_n, inl_min, fit_max);
+      " | inliers mean %.2f min %.2f, fitness max %.4f", st.inl_sum / st.inl_n, st.inl_min,
+      st.fit_max);
   }
-  text += strFormat(" | LIO speed max %.2f m/s", lio_max);
-  if (received) text += strFormat(" | last pair %.1f s ago", now - last_pair);
-  if (last_accepted >= 0.0) text += strFormat(", last accepted %.1f s ago", now - last_accepted);
+  text += strFormat(" | LIO speed max %.2f m/s", in.lio_max);
+  if (in.received) text += strFormat(" | last pair %.1f s ago", now - last_pair);
+  if (st.last_accepted) {
+    text += strFormat(", last accepted %.1f s ago", now - *st.last_accepted);
+  }
   text += strFormat(
-    " | map '%s' pose (%.2f, %.2f, %.2f) yaw %.1f deg", map_name.c_str(), pose.t.x(), pose.t.y(),
+    " | map '%s' pose (%.2f, %.2f, %.2f) yaw %.1f deg", in.map.c_str(), pose.t.x(), pose.t.y(),
     pose.t.z(), pose.yaw() * 180.0 / M_PI);
-  if (!m_state.health_reason.empty()) text += " | " + m_state.health_reason;
-  if (healthIsWarning(m_state.health)) {
+  if (!m_state.health.reason().empty()) text += " | " + m_state.health.reason();
+  if (healthIsWarning(reported)) {
     RCLCPP_WARN(this->get_logger(), "%s", text.c_str());
   } else {
     RCLCPP_INFO(this->get_logger(), "%s", text.c_str());
