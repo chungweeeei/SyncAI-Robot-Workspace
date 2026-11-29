@@ -2,12 +2,10 @@
 
 #include <algorithm>
 
-MapBuilder::MapBuilder(Config & config, std::shared_ptr<PointEKF> kf) : m_config(config), m_kf(kf)
+MapBuilder::MapBuilder(const Config & config, std::shared_ptr<PointEKF> kf)
+: m_kf(kf), m_imu_initializer(config, kf), m_lidar_processor(config, kf)
 {
   m_kf->setConfig(config);
-  m_imu_initializer = std::make_shared<IMUInitializer>(config, kf);
-  m_lidar_processor = std::make_shared<LidarProcessor>(config, kf);
-  m_status = BuilderStatus::IMU_INIT;
 }
 
 void MapBuilder::processIMU(const IMUData & imu)
@@ -40,7 +38,7 @@ void MapBuilder::process(SyncPackage & package)
 {
   m_health = ScanHealth();
   if (m_status == BuilderStatus::IMU_INIT) {
-    if (m_imu_initializer->initialize(package)) {
+    if (m_imu_initializer.initialize(package)) {
       // The propagation clock starts at the end of this frame
       m_last_state_time = package.cloud_end_time;
       m_last_cov_time = package.cloud_end_time;
@@ -63,11 +61,11 @@ void MapBuilder::process(SyncPackage & package)
     predictTo(package.cloud_end_time);
 
     // Project the first point cloud into world coordinates, i.e. the map frame
-    CloudType::Ptr cloud_world = LidarProcessor::transformCloud(
-      package.cloud, m_lidar_processor->r_wl(), m_lidar_processor->t_wl());
-    
+    CloudType::Ptr cloud_world =
+      transformCloud(package.cloud, m_lidar_processor.r_wl(), m_lidar_processor.t_wl());
+
     // This first point cloud becomes the seed of the map
-    m_lidar_processor->initCloudMap(cloud_world->points);
+    m_lidar_processor.initCloudMap(cloud_world->points);
 
     // Switch to the normal mapping state
     m_status = BuilderStatus::MAPPING;
@@ -78,7 +76,7 @@ void MapBuilder::process(SyncPackage & package)
   // sorted by time, and two cursors process them in time order: IMU -> predict + IMU measurement
   // update; point group -> predict + point-to-plane update (Point-LIO output model, no scan
   // undistortion).
-  m_lidar_processor->preprocess(package, m_groups);
+  m_lidar_processor.preprocess(package, m_groups);
 
   // Below is the loop that runs the two sorted sequences merged in time order.
   // The main reason pointlio needs no separate correction (undistortion) step is that it
@@ -98,7 +96,7 @@ void MapBuilder::process(SyncPackage & package)
       imu_idx++;
     }
     predictTo(group.time);
-    m_lidar_processor->processGroup(group);
+    m_lidar_processor.processGroup(group);
     // After the update, also when it found no plane to use: this is the
     // state updateChunk projected the group into the map with.
     m_group_poses.push_back({group.time, m_kf->x().r_wi, m_kf->x().t_wi});
@@ -111,11 +109,11 @@ void MapBuilder::process(SyncPackage & package)
   }
   predictTo(package.cloud_end_time);
   m_group_poses.push_back({package.cloud_end_time, m_kf->x().r_wi, m_kf->x().t_wi});
-  m_health.lidar = m_lidar_processor->stats();
+  m_health.lidar = m_lidar_processor.stats();
 
   // Each map_resolution voxel keeps the first point that landed in it, which the map enforces.
   // Done incrementally: the map is not rebuilt, only the incoming points are judged for insertion
-  m_lidar_processor->incrCloudMap();
+  m_lidar_processor.incrCloudMap();
 }
 
 CloudType::Ptr MapBuilder::deskewToEndBody(

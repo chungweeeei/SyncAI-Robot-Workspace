@@ -2,11 +2,25 @@
 #include "syncai_pointlio/map_builder/imu_initializer.h"
 #include "syncai_pointlio/map_builder/lidar_processor.h"
 
-enum BuilderStatus {
+enum class BuilderStatus {
   IMU_INIT,  // accumulating enough IMU samples
-  MAP_INIT,  // initial map built
+  MAP_INIT,  // the next scan seeds the map
   MAPPING
 };
+
+// As the logs name it
+inline const char * toString(BuilderStatus status)
+{
+  switch (status) {
+    case BuilderStatus::IMU_INIT:
+      return "IMU_INIT";
+    case BuilderStatus::MAP_INIT:
+      return "MAP_INIT";
+    case BuilderStatus::MAPPING:
+      return "MAPPING";
+  }
+  return "?";
+}
 
 // One process() call as the node's health log sees it (2026-11-02): the
 // lidar update's numbers and the IMU samples it fused. The IMU half exists
@@ -32,13 +46,15 @@ struct ScanHealth
 class MapBuilder
 {
 public:
-  MapBuilder(Config & config, std::shared_ptr<PointEKF> kf);
+  MapBuilder(const Config & config, std::shared_ptr<PointEKF> kf);
 
   void process(SyncPackage & package);
-  BuilderStatus status() { return m_status; }
+  BuilderStatus status() const { return m_status; }
   // The last process() call's; zero lidar numbers outside MAPPING.
   const ScanHealth & health() const { return m_health; }
-  std::shared_ptr<LidarProcessor> lidar_processor() { return m_lidar_processor; }
+  // The local map, to read its counts: all the node needs of the lidar
+  // processor, which is otherwise the builder's own.
+  const IVoxMap & map() const { return m_lidar_processor.map(); }
 
   // Motion-compensate one scan of the last process() call into the body
   // (IMU) frame at cloud_end_time -- the frame and stamp lio_odom carries.
@@ -58,11 +74,12 @@ private:
   // Push the nominal state forward to time (the covariance keeps propagating at IMU rate)
   void predictTo(double time);
 
-  Config m_config;
-  BuilderStatus m_status;
+  BuilderStatus m_status = BuilderStatus::IMU_INIT;
+  // Shared with the node and with the two below, which all read and write the
+  // one state; the two are the builder's alone.
   std::shared_ptr<PointEKF> m_kf;
-  std::shared_ptr<IMUInitializer> m_imu_initializer;
-  std::shared_ptr<LidarProcessor> m_lidar_processor;
+  IMUInitializer m_imu_initializer;
+  LidarProcessor m_lidar_processor;
   Vec<PointGroup> m_groups;
   // Post-update state after each group of the last MAPPING frame, plus the
   // end-of-scan state last; times ascending. Read by deskewToEndBody.

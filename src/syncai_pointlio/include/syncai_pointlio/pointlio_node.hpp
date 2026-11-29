@@ -253,20 +253,18 @@ public:
   // it; false while the IMU has not caught up to the end of the scan.
   bool syncPackage();
 
+  // Skipped while nobody subscribes: the conversion is the cost.
   void publishCloud(
-    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub, CloudType::Ptr cloud,
-    std::string frame_id, const double & time);
+    const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr & pub,
+    const CloudType & cloud, const std::string & frame_id, double time);
   // x / y / z / intensity only, 16 B a point: pcl::toROSMsg would write the
   // whole PointXYZINormal (48 B), three times the bytes for fields pgo drops.
   void publishCompactCloud(
-    rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub, const CloudType & cloud,
-    const std::string & frame_id, const double & time);
-  void publishOdometry(
-    rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub, std::string frame_id,
-    std::string child_frame, const double & time);
-  void broadCastTF(
-    std::shared_ptr<tf2_ros::TransformBroadcaster> broad_caster, std::string frame_id,
-    std::string child_frame, const double & time);
+    const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr & pub,
+    const CloudType & cloud, const std::string & frame_id, double time);
+  // lio_odom and the TF, world_frame -> body_frame, of the filter's state now
+  void publishOdometry(double time);
+  void broadCastTF(double time);
 
   // 20 ms wall timer: sync, process, publish.
   void timerCB();
@@ -354,9 +352,11 @@ private:
   // t_il / r_il as declared, for validateConfig() to judge their lengths
   std::vector<double> m_t_il_param;
   std::vector<double> m_r_il_param;
+  // The filter's state is shared with the builder (and its two processors);
+  // the builder and the broadcaster are the node's alone.
   std::shared_ptr<PointEKF> m_kf;
-  std::shared_ptr<MapBuilder> m_builder;
-  std::shared_ptr<tf2_ros::TransformBroadcaster> m_tf_broadcaster;
+  std::unique_ptr<MapBuilder> m_builder;
+  std::unique_ptr<tf2_ros::TransformBroadcaster> m_tf_broadcaster;
 };
 
 }  // namespace syncai_pointlio

@@ -1,6 +1,6 @@
 #include "syncai_pointlio/map_builder/imu_initializer.h"
 
-IMUInitializer::IMUInitializer(Config & config, std::shared_ptr<PointEKF> kf)
+IMUInitializer::IMUInitializer(const Config & config, std::shared_ptr<PointEKF> kf)
 : m_config(config), m_kf(kf)
 {
 }

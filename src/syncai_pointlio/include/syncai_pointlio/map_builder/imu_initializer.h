@@ -7,7 +7,7 @@
 class IMUInitializer
 {
 public:
-  IMUInitializer(Config & config, std::shared_ptr<PointEKF> kf);
+  IMUInitializer(const Config & config, std::shared_ptr<PointEKF> kf);
 
   bool initialize(SyncPackage & package);
 

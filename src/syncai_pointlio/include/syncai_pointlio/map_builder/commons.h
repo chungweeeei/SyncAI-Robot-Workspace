@@ -19,6 +19,9 @@ bool esti_plane(PointVec & points, const double & thresh, V4D & out);
 
 float sq_dist(const PointType & p1, const PointType & p2);
 
+// A copy of `inp` moved by the rigid transform (r, t)
+CloudType::Ptr transformCloud(const CloudType::Ptr & inp, const M3D & r, const V3D & t);
+
 struct Config
 {
   int lidar_filter_num = 3;

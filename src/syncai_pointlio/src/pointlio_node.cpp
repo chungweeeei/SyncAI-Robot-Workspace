@@ -156,11 +156,11 @@ PointLIONode::PointLIONode() : Node("pointlio_node")
   m_odom_pub = this->create_publisher<nav_msgs::msg::Odometry>("lio_odom", 10000);
 
   // register transform broadcaster
-  m_tf_broadcaster = std::make_shared<tf2_ros::TransformBroadcaster>(*this);
+  m_tf_broadcaster = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 
   // initialize EKF & Map builder
   m_kf = std::make_shared<PointEKF>();
-  m_builder = std::make_shared<MapBuilder>(m_builder_config, m_kf);
+  m_builder = std::make_unique<MapBuilder>(m_builder_config, m_kf);
 
   // register timer
   m_timer = this->create_wall_timer(20ms, std::bind(&PointLIONode::timerCB, this));
@@ -681,20 +681,20 @@ bool PointLIONode::syncPackage()
 }
 
 void PointLIONode::publishCloud(
-  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub, CloudType::Ptr cloud,
-  std::string frame_id, const double & time)
+  const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr & pub, const CloudType & cloud,
+  const std::string & frame_id, double time)
 {
   if (pub->get_subscription_count() <= 0) return;
   sensor_msgs::msg::PointCloud2 cloud_msg;
-  pcl::toROSMsg(*cloud, cloud_msg);
+  pcl::toROSMsg(cloud, cloud_msg);
   cloud_msg.header.frame_id = frame_id;
   cloud_msg.header.stamp = getTime(time);
   pub->publish(cloud_msg);
 }
 
 void PointLIONode::publishCompactCloud(
-  rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr pub, const CloudType & cloud,
-  const std::string & frame_id, const double & time)
+  const rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr & pub, const CloudType & cloud,
+  const std::string & frame_id, double time)
 {
   sensor_msgs::msg::PointCloud2 msg;
   msg.header.frame_id = frame_id;
@@ -723,15 +723,13 @@ void PointLIONode::publishCompactCloud(
   pub->publish(msg);
 }
 
-void PointLIONode::publishOdometry(
-  rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub, std::string frame_id,
-  std::string child_frame, const double & time)
+void PointLIONode::publishOdometry(double time)
 {
-  if (odom_pub->get_subscription_count() <= 0) return;
+  if (m_odom_pub->get_subscription_count() <= 0) return;
   nav_msgs::msg::Odometry odom;
-  odom.header.frame_id = frame_id;
+  odom.header.frame_id = m_node_config.world_frame;
   odom.header.stamp = getTime(time);
-  odom.child_frame_id = child_frame;
+  odom.child_frame_id = m_node_config.body_frame;
   odom.pose.pose.position.x = m_kf->x().t_wi.x();
   odom.pose.pose.position.y = m_kf->x().t_wi.y();
   odom.pose.pose.position.z = m_kf->x().t_wi.z();
@@ -750,16 +748,14 @@ void PointLIONode::publishOdometry(
   odom.twist.twist.angular.x = m_kf->x().omg.x();
   odom.twist.twist.angular.y = m_kf->x().omg.y();
   odom.twist.twist.angular.z = m_kf->x().omg.z();
-  odom_pub->publish(odom);
+  m_odom_pub->publish(odom);
 }
 
-void PointLIONode::broadCastTF(
-  std::shared_ptr<tf2_ros::TransformBroadcaster> broad_caster, std::string frame_id,
-  std::string child_frame, const double & time)
+void PointLIONode::broadCastTF(double time)
 {
   geometry_msgs::msg::TransformStamped transformStamped;
-  transformStamped.header.frame_id = frame_id;
-  transformStamped.child_frame_id = child_frame;
+  transformStamped.header.frame_id = m_node_config.world_frame;
+  transformStamped.child_frame_id = m_node_config.body_frame;
   transformStamped.header.stamp = getTime(time);
 
   // The subscript wi reads w <- i, right to left: "from i to w". Likewise r_il is i <- l
@@ -774,7 +770,7 @@ void PointLIONode::broadCastTF(
   transformStamped.transform.rotation.y = q.y();
   transformStamped.transform.rotation.z = q.z();
   transformStamped.transform.rotation.w = q.w();
-  broad_caster->sendTransform(transformStamped);
+  m_tf_broadcaster->sendTransform(transformStamped);
 }
 
 void PointLIONode::timerCB()
@@ -941,11 +937,7 @@ void PointLIONode::reportHealth()
         this->get_logger(),
         "lio health: no scan processed in the last %.1f s (status %s, lidar buffer %zu scans, "
         "IMU buffer %zu samples): no lidar arriving, or the IMU not covering the scan's end",
-        window,
-        status == BuilderStatus::MAPPING    ? "MAPPING"
-        : status == BuilderStatus::MAP_INIT ? "MAP_INIT"
-                                            : "IMU_INIT",
-        lidar_n, imu_n);
+        window, toString(status), lidar_n, imu_n);
       m_health_idle_warned = true;
     }
     return;
@@ -966,7 +958,7 @@ void PointLIONode::reportHealth()
   const double std_p_cm = 100.0 * std::sqrt(std::max(0.0, P(3, 3) + P(4, 4) + P(5, 5)));
   const double std_r_deg = std::sqrt(std::max(0.0, P(0, 0) + P(1, 1) + P(2, 2))) * 180.0 / M_PI;
   const State & x = m_kf->x();
-  const IVoxMap & map = m_builder->lidar_processor()->map();
+  const IVoxMap & map = m_builder->map();
 
   std::string reasons;
   auto add = [&reasons](const std::string & r) {
@@ -1063,12 +1055,8 @@ void PointLIONode::publishResults()
   // "the last sample of the old run" has to mean.
   m_last_odom_time = m_package.cloud_end_time;
 
-  broadCastTF(
-    m_tf_broadcaster, m_node_config.world_frame, m_node_config.body_frame,
-    m_package.cloud_end_time);
-
-  publishOdometry(
-    m_odom_pub, m_node_config.world_frame, m_node_config.body_frame, m_package.cloud_end_time);
+  broadCastTF(m_package.cloud_end_time);
+  publishOdometry(m_package.cloud_end_time);
 
   // Every published cloud is motion-compensated into the body frame at
   // cloud_end_time (MapBuilder::deskewToEndBody), the stamp and frame lio_odom
@@ -1079,12 +1067,11 @@ void PointLIONode::publishResults()
   CloudType::Ptr body_cloud;
   if (want_body) {
     body_cloud = m_builder->deskewToEndBody(m_package.cloud, m_package.cloud_start_time);
-    publishCloud(m_body_cloud_pub, body_cloud, m_node_config.body_frame, m_package.cloud_end_time);
+    publishCloud(m_body_cloud_pub, *body_cloud, m_node_config.body_frame, m_package.cloud_end_time);
     // world_cloud: the same deskewed scan put in the world with the end pose.
-    CloudType::Ptr world_cloud =
-      m_builder->lidar_processor()->transformCloud(body_cloud, m_kf->x().r_wi, m_kf->x().t_wi);
+    const CloudType::Ptr world_cloud = transformCloud(body_cloud, m_kf->x().r_wi, m_kf->x().t_wi);
     publishCloud(
-      m_world_cloud_pub, world_cloud, m_node_config.world_frame, m_package.cloud_end_time);
+      m_world_cloud_pub, *world_cloud, m_node_config.world_frame, m_package.cloud_end_time);
   }
   if (m_body_cloud_dense_pub->get_subscription_count() > 0 && m_package.dense_cloud) {
     CloudType::Ptr dense =
@@ -1159,7 +1146,7 @@ void PointLIONode::resetCB(
   // a fresh IMUInitializer and a fresh LidarProcessor -- new IVoxMap -- and
   // puts the status back to IMU_INIT.
   m_kf = std::make_shared<PointEKF>();
-  m_builder = std::make_shared<MapBuilder>(m_builder_config, m_kf);
+  m_builder = std::make_unique<MapBuilder>(m_builder_config, m_kf);
 
   m_last_odom_time = 0.0;
   // The old run's scans say nothing about the new one, and until it reaches

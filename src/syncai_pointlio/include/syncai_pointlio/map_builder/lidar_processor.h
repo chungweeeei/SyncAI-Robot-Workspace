@@ -46,7 +46,7 @@ struct LidarUpdateStats
 class LidarProcessor
 {
 public:
-  LidarProcessor(Config & config, std::shared_ptr<PointEKF> kf);
+  LidarProcessor(const Config & config, std::shared_ptr<PointEKF> kf);
 
   // Offer the last scan's points, in the world frame, to the map, which keeps
   // the first point in each voxel and refuses the rest.
@@ -65,18 +65,17 @@ public:
 
   // The last preprocess() + processGroup() calls' numbers.
   const LidarUpdateStats & stats() const { return m_stats; }
-  const IVoxMap & map() const { return *m_map; }
+  const IVoxMap & map() const { return m_map; }
 
-  static CloudType::Ptr transformCloud(CloudType::Ptr inp, const M3D & r, const V3D & t);
-  M3D r_wl() { return m_kf->x().r_wi * m_kf->x().r_il; }
-  V3D t_wl() { return m_kf->x().t_wi + m_kf->x().r_wi * m_kf->x().t_il; }
+  M3D r_wl() const { return m_kf->x().r_wi * m_kf->x().r_il; }
+  V3D t_wl() const { return m_kf->x().t_wi + m_kf->x().r_wi * m_kf->x().t_il; }
 
 private:
   void updateChunk(int begin, int end);
 
   Config m_config;
   std::shared_ptr<PointEKF> m_kf;
-  std::shared_ptr<IVoxMap> m_map;
+  IVoxMap m_map;
   CloudType::Ptr m_cloud_down_lidar;
   CloudType::Ptr m_cloud_down_world;
   // One byte per point, NOT std::vector<bool>: updateChunk writes these
