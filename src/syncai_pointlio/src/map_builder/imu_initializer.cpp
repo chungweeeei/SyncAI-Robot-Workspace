@@ -7,14 +7,12 @@ IMUInitializer::IMUInitializer(const Config & config, std::shared_ptr<PointEKF> 
 
 bool IMUInitializer::initialize(SyncPackage & package)
 {
-  // Append the IMU data collected in the package to the cache
   m_imu_cache.insert(m_imu_cache.end(), package.imus.begin(), package.imus.end());
 
   // Whatever rate the IMU runs at, at least N samples are averaged: if the rate is low, enough
   // data is still needed for the average to be meaningful
   if (m_imu_cache.size() < static_cast<size_t>(m_config.imu_init_num)) return false;
 
-  // Average the acceleration and angular rate
   V3D acc_mean = V3D::Zero();
   V3D gyro_mean = V3D::Zero();
   for (const auto & imu : m_imu_cache) {

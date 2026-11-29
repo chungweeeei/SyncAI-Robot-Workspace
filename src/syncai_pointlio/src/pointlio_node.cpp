@@ -146,7 +146,6 @@ PointLIONode::PointLIONode() : Node("pointlio_node")
   RCLCPP_INFO(
     this->get_logger(), "[PointLIONode][%s] IMU input: %s", __func__, m_imu_sub->get_topic_name());
 
-  // register publisher
   m_body_cloud_pub = this->create_publisher<sensor_msgs::msg::PointCloud2>("body_cloud", 10000);
   m_world_cloud_pub = this->create_publisher<sensor_msgs::msg::PointCloud2>("world_cloud", 10000);
   // Depth 10, not the 10000 the others carry: ~130 KB a message, and a slow
@@ -155,14 +154,11 @@ PointLIONode::PointLIONode() : Node("pointlio_node")
     this->create_publisher<sensor_msgs::msg::PointCloud2>("body_cloud_dense", 10);
   m_odom_pub = this->create_publisher<nav_msgs::msg::Odometry>("lio_odom", 10000);
 
-  // register transform broadcaster
   m_tf_broadcaster = std::make_unique<tf2_ros::TransformBroadcaster>(*this);
 
-  // initialize EKF & Map builder
   m_kf = std::make_shared<PointEKF>();
   m_builder = std::make_unique<MapBuilder>(m_builder_config, m_kf);
 
-  // register timer
   m_timer = this->create_wall_timer(20ms, std::bind(&PointLIONode::timerCB, this));
 
   // The node's only service, and its first: throw the solution away and start
@@ -435,7 +431,6 @@ void PointLIONode::validateConfig() const
 
 void PointLIONode::imuCB(const sensor_msgs::msg::Imu::SharedPtr msg)
 {
-  // only use to store imu data into data structure
   std::lock_guard<std::mutex> lock(m_state_data.imu_mutex);
   double timestamp = getSec(msg->header);
   if (timestamp < m_state_data.last_imu_time) {
@@ -454,7 +449,6 @@ void PointLIONode::imuCB(const sensor_msgs::msg::Imu::SharedPtr msg)
       (timestamp - m_state_data.last_imu_time) * 1000.0);
   }
 
-  // push latest imu data into imu_buffer
   m_state_data.imu_buffer.emplace_back(
     V3D(msg->linear_acceleration.x, msg->linear_acceleration.y, msg->linear_acceleration.z) *
       m_node_config.imu_acc_scale,
@@ -661,18 +655,15 @@ bool PointLIONode::syncPackage()
   // update needs the IMU events for the entire frame)
   if (m_state_data.last_imu_time < m_package.cloud_end_time) return false;
 
-  // Clear and release the IMU data held in m_package
   Vec<IMUData>().swap(m_package.imus);
 
   // Pull out the IMU data this frame needs and drain it from imu_buffer
   while (!m_state_data.imu_buffer.empty() &&
          m_state_data.imu_buffer.front().time < m_package.cloud_end_time) {
-    // Push the IMU samples this frame needs into m_package.
     m_package.imus.emplace_back(m_state_data.imu_buffer.front());
     m_state_data.imu_buffer.pop_front();
   }
 
-  // Drop the lidar frame that has just been consumed
   m_state_data.lidar_buffer.pop_front();
   m_state_data.lidar_pushed = false;
   return true;
