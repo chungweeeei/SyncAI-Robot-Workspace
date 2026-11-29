@@ -52,14 +52,8 @@ void LidarProcessor::incrCloudMap()
 
   // m_cloud_down_world was already transformed inside processGroup / updateChunk with the state
   // at each point group's own time (equivalent to point-by-point undistortion), so it is used
-  // as is here and not recomputed.
-  //
-  // The map keeps the first point in each map_resolution voxel and refuses the rest
-  // (IVoxMap), upstream Point-LIO's first-wins. The port had FAST-LIO2's rule instead -- keep
-  // the point nearest each voxel's centre -- whose kept point is the minimum over every scan
-  // ever inserted and walks off the surface over a night of laps. First-wins cannot drift that
-  // way; its own cost is that whatever the first observation got wrong, a person standing there
-  // included, stays until the map is reset.
+  // as is here and not recomputed. The map keeps the first point in each map_resolution voxel
+  // and refuses the rest (ivox_map.h has the rule and the two it replaced).
   const int size = static_cast<int>(m_cloud_down_lidar->size());
   const PointVec scan_world(
     m_cloud_down_world->points.begin(), m_cloud_down_world->points.begin() + size);

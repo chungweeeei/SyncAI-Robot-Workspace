@@ -18,17 +18,13 @@ struct PointGroup
 };
 
 // What the point-to-plane update of one scan did, for the node's health log
-// (2026-11-02). On 2026-10-30 robot01's Point-LIO diverged and nothing it
-// logged said how well its scans had been matching beforehand; these are the
-// numbers that would have. Reset by preprocess(), filled by updateChunk().
+// (the README's "The health log" has what a decline in each looks like).
+// Reset by preprocess(), filled by updateChunk().
 //  - points: the downsampled scan, what the update sees.
 //  - near: points with near_search_num map neighbours, the farthest within
-//    sqrt(5) m. Few means the scan does not land on the map -- the pose is
-//    already wrong, or the place is new.
+//    sqrt(5) m.
 //  - effective: points of `near` whose neighbours fit a plane (plane_thr) and
-//    that passed the residual gate, i.e. the rows of the update. Near but not
-//    effective means surroundings that are not planar (grass, foliage,
-//    people).
+//    that passed the residual gate, i.e. the rows of the update.
 //  - residual_sum: sum of |n^T p + d| of the effective points before their
 //    update, metres.
 //  - chunks / chunks_updated: update chunks, and those with at least one

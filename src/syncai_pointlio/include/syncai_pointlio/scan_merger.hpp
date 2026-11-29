@@ -21,15 +21,14 @@ namespace syncai_pointlio
 // test/test_scan_merger.cpp.
 //
 // Why it exists: the Lynx M20's /LIDAR/POINTS_UDP is two lidars merged by the
-// vendor, and a message is not one moment or even one sweep. Over an 816 s bag
-// (robot01, 2026-11-24, 8156 messages) the front lidar's sweep always ended
-// ~22 ms before the header stamp, and the rear lidar's was in the same 100 ms
-// window in 52 % of the messages, one sweep older in 15 %, absent in 16.5 %
-// and two sweeps long in the 16.5 % that followed those. Taken whole at the
-// header stamp, as the PointCloud2 path did, a front point was on average
-// 73 ms older than the time it was given and a rear point 106 ms (up to
-// 316 ms), with nothing to deskew by: walls came out about twice as thick as a
-// G23 map's.
+// vendor, and a message is not one moment or even one sweep. The front
+// lidar's sweep ends a little before the header stamp; the rear lidar's is in
+// the same 100 ms window in about half the messages, and one sweep older,
+// absent or two sweeps long in the rest (the README's "A cloud of two lidars"
+// has the shares, from robot01's bag of 2026-11-24, and what each way of
+// reading it did to a map). Taken whole at the header stamp, as the
+// PointCloud2 path did, a point was 70-100 ms older than the time it was
+// given, with nothing to deskew by.
 //
 // Giving each point its own time is not enough by itself. The filter only
 // steps forward (PointEKF::predictState returns on dt <= 0), so a point older

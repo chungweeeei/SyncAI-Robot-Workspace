@@ -422,7 +422,8 @@ stamp is the scan's own — so the localizer, `lio_bridge` and the costmaps all
 worked on minutes-old data, and only a restart recovered it.
 
 The backlog guard (`max_lidar_backlog`, `max_lidar_skip`) turns that into
-a degradation: when the buffered scans span more than 0.3 s, the oldest are
+a degradation: when the buffered scans span more than 0.3 s — three scans of
+slack before anything is skipped — the oldest are
 skipped before the next one is taken, at most two in a row. A skipped scan loses
 its points only; its IMU samples go into the next package, so the filter
 predicts and IMU-updates through the ~0.2 s gap, and it catches up whenever it
@@ -556,7 +557,7 @@ effective with a 1.4 cm residual, `|a|` 9.8, `lio_odom` at 10 Hz drifting under
 | `imu_acc_scale` | `9.81` (`g23.yaml`; `1.0` in `m20.yaml`; the code default is `10.0`) | | Livox IMU accel is in g → m/s². Sensors already in m/s² need `1.0`; the filter's gravity is 9.81 (and stays there, see `gravity_init_cov`). robot01's YAML says `9.81`. `satu_acc` is compared **after** scaling. |
 | `print_time_cost` | `false` | | Logs, per frame, `process()` time and the whole `timerCB` (process + deskew + publish) as a WARN. The total is the one to compare with the input queues: the subscriptions wait for all of it. |
 | `max_lidar_backlog` / `max_lidar_skip` | `0.3` / `2` | | The backlog guard (see "Falling behind"): beyond `max_lidar_backlog` seconds of buffered scans the oldest are skipped, at most `max_lidar_skip` in a row, their IMU still fused. **Write a float** for the first. `<= 0.0` processes every scan however late |
-| `health.summary_period` / `health.max_speed` / `health.min_effective_ratio` | `1.0` / `1.5` / `0.0` | | The health log (see "The health log"): one `lio health:` line per period (`<= 0.0` = off), a WARN when the speed exceeds `max_speed` (the robot tops out at 0.8 m/s) or a scan's matched share falls under `min_effective_ratio` (`0.0` = unchecked until a healthy robot's ratio is measured). **Write floats** |
+| `health.summary_period` / `health.max_speed` / `health.min_effective_ratio` | `1.0` / `1.5` / `0.0` | | The health log (see "The health log"): one `lio health:` line per period (`<= 0.0` = off), a WARN when the speed exceeds `max_speed` (the robot tops out at 0.8 m/s; the localizer's `health.max_lio_speed`, also 1.5, is the same check from outside, which stops running once its rounds fail) or a scan's matched share falls under `min_effective_ratio` (`0.0` = unchecked until a healthy robot's ratio is measured). **Write floats** |
 | `lidar_filter_num` | `6` (`5` in `m20.yaml`) | | Keep every n-th point: the filter's input and `body_cloud`. The M20's counts the cloud its relay has already cut to one point in four, so 5 is one in 20 of the raw cloud — change the two together |
 | `dense_filter_num` | `2` (`1` in `m20.yaml`) | | Keep every n-th point for `body_cloud_dense` only. A divisor of `lidar_filter_num` makes `body_cloud`'s points a subset (warned otherwise). On the G23 2 is the floor: at 1 a MID360 scan is ~320 KB, over CycloneDDS's default 208 KB receive buffer on `lo`. The M20 runs 1, every point its relay sends, on Fast DDS. `<= 0` or `>= lidar_filter_num`: `body_cloud`'s points |
 | `lidar_min_range` / `lidar_max_range` | `0.5` (`g23.yaml`) / `30.0` | | metres |

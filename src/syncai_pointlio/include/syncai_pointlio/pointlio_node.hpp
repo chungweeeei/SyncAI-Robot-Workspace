@@ -61,45 +61,36 @@ struct NodeConfig
   // and /IMU, published with no namespace).
   std::string lidar_topic = "lidar";
   std::string imu_topic = "imu";
-  // Per-point time of a PointCloud2 lidar (lidar_type 1), 2026-11-25. Empty
-  // (the default): the cloud carries none, and a message is one moment at its
-  // header stamp, as it always was (a simulated scan). Named (the
-  // M20's "timestamp", a float64 of absolute seconds): every point is given
-  // its own time, and the messages go through a ScanMerger, which has the
-  // whole argument -- the M20's merged cloud is two lidars whose sweeps are in
-  // one message, 100 ms apart, or one of them missing, and the filter cannot
-  // step back to a point that comes late.
+  // Per-point time of a PointCloud2 lidar (lidar_type 1). Empty (the
+  // default): the cloud carries none, and a message is one moment at its
+  // header stamp. Named (the M20's "timestamp", a float64 of absolute
+  // seconds): every point is given its own time and the messages go through a
+  // ScanMerger, whose header has why such a message cannot be taken whole.
   //
-  // lidar_merge_holdback is how long a scan waits for a late lidar's points
-  // before the filter gets it, s, and so how much older the odometry's newest
-  // point is; 0 waits for nothing and drops what comes late. lidar_scan_period
-  // is the length of the scans cut from the stream. lidar_merge_end_tolerance
-  // (2026-11-27, ScanMerger::Config::end_tolerance has why) is how short of a
-  // scan's end the lidars may stop and the scan still count as complete, s:
-  // the M20's sweeps end 0.1 ms before the grid line, and at 0 every scan
-  // waited a sweep for the next message. None is read without
-  // lidar_time_field.
-  //
-  // The three are the merger's own config (merger.holdback / .scan_period /
-  // .end_tolerance), declared straight into it; ScanMerger::Config::check()
-  // has what values it refuses, and the merger's constructor refuses them.
+  // `merger` is that merger's own config, the parameters declared straight
+  // into it: lidar_merge_holdback (how long a scan waits for a late lidar's
+  // points, s, and so how much older the odometry's newest point is),
+  // lidar_scan_period (the length of the scans cut from the stream),
+  // lidar_merge_end_tolerance (how short of a scan's end the lidars may stop
+  // and the scan still count as complete) and lidar_source_bounds /
+  // lidar_source_timeout (below). ScanMerger::Config has each one's argument,
+  // and check() the values it refuses. None is read without lidar_time_field.
   std::string lidar_time_field = "";
   ScanMerger::Config merger;
-  // The lidars of a merged cloud told apart (2026-11-25), so that a scan
-  // waits for the one that is late rather than the full holdback: an integer
-  // field of the cloud (the M20's "ring") and the bounds of each source's
-  // values, [b0, b1) [b1, b2) ... (the M20's [0, 96, 192]: front, rear). A
-  // source whose newest point is lidar_source_timeout behind the newest of all
-  // is down: WARNed once and no longer waited for. Empty field (the default):
-  // one fixed holdback, as before. Read only with lidar_time_field.
-  // lidar_source_bounds / lidar_source_timeout are merger.source_bounds /
-  // .source_timeout; the bounds are handed to it only with a field to read
-  // them by (the params file's [0] is a placeholder for an empty list).
+  // The lidars of a merged cloud told apart, so that a scan waits only for
+  // the one that is late: an integer field of the cloud (the M20's "ring")
+  // whose values lidar_source_bounds splits into [b0, b1) [b1, b2) ... (the
+  // M20's [0, 96, 192]: front, rear). A lidar whose newest point is
+  // lidar_source_timeout behind the newest of all is down: WARNed once and no
+  // longer waited for. Empty (the default): one fixed holdback. The bounds
+  // are handed to the merger only with a field to read them by (the params
+  // file's [0] is a placeholder for an empty list).
   std::string lidar_source_field = "";
-  // Scale applied to linear_acceleration. Livox IMU reports g-units -> ~10.0 to get m/s^2.
-  // Sensors already in m/s^2 (e.g. Isaac Sim, z~9.81 at rest) must use 1.0, since the
-  // filter's gravity magnitude is fixed at 9.81 (point_ekf.cpp). satu_acc is compared
-  // against the scaled value.
+  // Scale applied to linear_acceleration, into m/s^2: 9.81 for a Livox IMU,
+  // which reports g; 1.0 for one already in m/s^2 (the M20's). The filter's
+  // gravity is 9.81 (point_ekf.cpp), and satu_acc is compared against the
+  // scaled value. One of the sensor keys: the node does not start without
+  // it, so this default is never what runs.
   double imu_acc_scale = 10.0;
   // Decimation of the extra body_cloud_dense output, for mapping only (pgo).
   // The filter and body_cloud keep lidar_filter_num; this one is taken from
@@ -110,51 +101,32 @@ struct NodeConfig
   // its relay has already kept one point in four, and it is on Fast DDS.
   // <= 0 or >= lidar_filter_num: body_cloud_dense carries body_cloud's points.
   int dense_filter_num = 2;
-  // The scan backlog guard (2026-10-28). timerCB takes one scan per 20 ms
-  // tick and lidar_buffer has no bound, so once a scan costs more than the
-  // lidar's 100 ms the node falls behind for good: on robot01 on 2026-10-28,
-  // with the 8 online cores ~90 % busy, Point-LIO ran at ~0.65x real time,
-  // lio_odom / body_cloud fell more than 5 minutes behind the lidar's own
-  // stamps, the buffers grew ~125 MB a minute, and every consumer (localizer,
-  // lio_bridge, the costmaps) worked on minutes-old data with no error
-  // anywhere. Restarting the node was the only way out.
-  //
-  // When the buffered scans span more than max_lidar_backlog seconds,
-  // syncPackage() skips the oldest before taking the next, at most
-  // max_lidar_skip in a row. A skipped scan loses its points only: its IMU
-  // samples stay in imu_buffer and go into the next package, so the filter
-  // predicts and IMU-updates straight through the gap (~0.2 s at 2). It then
-  // catches up whenever it runs faster than 1 / (max_lidar_skip + 1) of real
-  // time; slower than that the backlog still grows, and the WARN says so.
-  // Never one long skip down to the newest scan: seconds of IMU-only
-  // propagation on a walking robot would put the next scan's points on the
-  // wrong planes, and a diverged solution is worse than a late one. 0.3 s is
-  // three scans of slack before anything is skipped. <= 0 disables the guard
-  // (every scan processed however late: an offline replay that wants them
-  // all).
+  // The scan backlog guard (2026-10-28; the README's "Falling behind" has the
+  // day it was needed). timerCB takes one scan per tick and lidar_buffer has
+  // no bound, so a node slower than the lidar falls behind for good, and
+  // nothing downstream can see it: every stamp is the scan's own. When the
+  // buffered scans span more than max_lidar_backlog seconds, syncPackage()
+  // skips the oldest, at most max_lidar_skip in a row. A skipped scan loses
+  // its points only -- its IMU samples go into the next package -- and never
+  // more than that at once: seconds of IMU-only propagation on a walking
+  // robot put the next scan on the wrong planes, and a diverged solution is
+  // worse than a late one. <= 0 disables the guard (an offline replay that
+  // wants every scan).
   double max_lidar_backlog = 0.3;
   int max_lidar_skip = 2;
 
-  // The health log (2026-11-02). On 2026-10-30 robot01's Point-LIO diverged
-  // on the dock after hours of slow degradation, and its own log said nothing
-  // until the numbers were already 10^6 m: the decline could only be read off
-  // the localizer's corrections, and why it happened not at all. Now one
-  // `lio health:` line per health_summary_period: how many scans, how well
-  // their points matched the map (near / effective / residual), the IMU's
-  // saturation, the speed and the covariance -- the numbers an incident review
-  // needs, at a resolution that shows a decline building. It is a WARN, with
-  // every reason that holds, when
-  //  - the speed exceeds health_max_speed anywhere in the window. The robot
-  //    tops out at 0.8 m/s; the localizer's health.max_lio_speed (1.5) is the
-  //    same check from outside, which stops running once its rounds fail;
+  // The health log (2026-11-02; the README's "The health log" has the
+  // divergence it came from and how to read a line). One `lio health:` line
+  // per health_summary_period (<= 0: off), a WARN with every reason that
+  // holds when
+  //  - the speed exceeded health_max_speed anywhere in the window;
   //  - an IMU sample had an axis at or over satu_acc / satu_gyro (dropped
   //    from the update, PointEKF::updateIMU);
   //  - a scan's lidar update had no effective point at all (IMU only);
   //  - health_min_effective_ratio > 0 and a scan's effective / points fell
-  //    under it. Off by default: what the ratio is on a healthy robot has not
-  //    been measured yet, and a made-up floor would only cry wolf.
+  //    under it (0, the default: unchecked until a healthy robot's ratio has
+  //    been measured).
   // Log only: nothing here changes the filter or what is published.
-  // health_summary_period <= 0 turns the whole log off.
   double health_summary_period = 1.0;
   double health_max_speed = 1.5;
   double health_min_effective_ratio = 0.0;
@@ -283,7 +255,7 @@ public:
 
   // The `reset` service: throw the whole solution away and start over, in
   // place. Takes no lock against timerCB: it relies on sharing the default
-  // callback group with it (see main.cpp and the definition's comment).
+  // callback group with it (see the definition's comment).
   void resetCB(
     const std::shared_ptr<syncai_common::srv::ResetLIO::Request> request,
     std::shared_ptr<syncai_common::srv::ResetLIO::Response> response);

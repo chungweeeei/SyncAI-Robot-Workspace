@@ -35,6 +35,11 @@
 //    points per grid over 70 h and the search, which visits every point of
 //    the nearby grids, slowed until scans were skipped (2026-11-08). Held
 //    here, the points per grid are bounded by the voxels in it.
+//    Before either, the port had FAST-LIO2's rule: keep the point nearest
+//    each voxel's centre. Kept over every scan ever inserted, that point is
+//    an extreme and walks off the surface over a night of laps; do not bring
+//    it back. First-wins cannot drift that way. Its cost: whatever the first
+//    look got wrong, a person standing there included, stays until a reset.
 class IVoxMap
 {
 public:

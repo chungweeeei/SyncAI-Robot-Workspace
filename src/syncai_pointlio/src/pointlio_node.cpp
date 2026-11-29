@@ -622,12 +622,10 @@ bool PointLIONode::syncPackage()
   // A lidar frame is not processed as soon as it arrives; it has to wait until the IMU data
   // has caught up to the end-of-scan time.
   if (!m_state_data.lidar_pushed) {
-    // The backlog guard (NodeConfig::max_lidar_backlog): drop the oldest scans
-    // while the buffer spans too much, at most max_lidar_skip of them before
-    // the next one is processed. Only lidar_buffer is touched -- the skipped
-    // scans' IMU samples are drained into this package below, so the filter
-    // runs through the gap on the IMU. Measured on the lidar's own stamps,
-    // never against the wall clock, which the sensor's need not share.
+    // The backlog guard (NodeConfig::max_lidar_backlog). Only lidar_buffer is
+    // touched: the skipped scans' IMU samples are drained into this package
+    // below. Measured on the lidar's own stamps, never against the wall
+    // clock, which the sensor's need not share.
     if (m_node_config.max_lidar_backlog > 0.0) {
       auto span = [this]() {
         return m_state_data.lidar_buffer.back().start_time -
@@ -902,11 +900,10 @@ void PointLIONode::recordHealth(double cost_ms)
   m_health_seen_mapping = true;
 }
 
-// The `lio health:` line (NodeConfig::health_*). Every number the filter
-// already has; nothing here feeds back into it. The reasons a line is a WARN
-// are appended after " -- ", each with the number that tripped it, so
-// `grep 'lio health'` reads as the node's timeline and `grep -- 'lio health.* -- '`
-// as its trouble.
+// The `lio health:` line (NodeConfig::health_*; the README's "The health
+// log" has each field and the two greps). The reasons a line is a WARN are
+// appended after " -- ", each with the number that tripped it. Nothing here
+// feeds back into the filter.
 void PointLIONode::reportHealth()
 {
   if (m_node_config.health_summary_period <= 0.0) return;

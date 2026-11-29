@@ -229,22 +229,14 @@ def launch_setup(context, *args, **kwargs):
         parameters.append(livox_topics)
 
     # Standalone frame names, NOT <robot_id>/laser -> <robot_id>/base_link,
-    # which is what they used to be. base_link is already claimed as a TF child
-    # by syncai_lio_bridge (odom -> base_link), so naming pointlio's body frame
-    # base_link gave that frame two parents. tf2 keys its cache by CHILD frame,
-    # so the two broadcasters' samples interleaved in one cache and the parent
-    # you got back depended on the lookup time: latest (Time()) hit lio_bridge's
-    # 20 Hz samples, the cloud's own stamp hit pointlio's 10 Hz ones. That
-    # silently sent the backend's body_cloud transform through lio_bridge's
-    # 2D-projected chain (z == 0, roll == pitch == 0) while rviz2, which looks up
-    # at the message stamp, went through the full 6DOF chain — a ~15 deg pitch
-    # disagreement between rviz2 and the operator UI.
-    #
-    # The rename also stops body_frame from lying: Point-LIO's body frame is the
-    # IMU, not base_link (and not the lidar either, which is t_il away). Its
-    # static counterpart in the robot tree is the URDF link that IMU is (the
-    # G23's lidar_top_imu, the M20's imu), which syncai_lio_bridge's
-    # lidar_frame names per model for its body -> base_link correction.
+    # which is what they used to be: base_link is already syncai_lio_bridge's
+    # TF child (odom -> base_link), and a second broadcaster for one child
+    # interleaves in tf2's cache, so the parent a lookup gets depends on its
+    # time (the README's "The frames" has what that did to the console).
+    # Point-LIO's body frame is the IMU besides, not base_link and not the
+    # lidar, which is t_il away; its static counterpart in the robot tree is
+    # the URDF link that IMU is (the G23's lidar_top_imu, the M20's imu),
+    # which syncai_lio_bridge's lidar_frame names per model.
     frame_overrides = {
         "world_frame": f"{robot_id}/pointlio_odom",
         "body_frame": f"{robot_id}/pointlio_body",

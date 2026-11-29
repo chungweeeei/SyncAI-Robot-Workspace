@@ -22,12 +22,9 @@ inline const char * toString(BuilderStatus status)
   return "?";
 }
 
-// One process() call as the node's health log sees it (2026-11-02): the
-// lidar update's numbers and the IMU samples it fused. The IMU half exists
-// for satu_acc: the 2026-10-30 dock bag peaked at ~33 m/s^2 against
-// satu_acc 30, and an axis at or over it is dropped from the update
-// (PointEKF::updateIMU) with nothing logged. Counted from what updateIMU
-// says it dropped.
+// One process() call as the node's health log sees it: the lidar update's
+// numbers and the IMU samples it fused, the saturated ones counted from what
+// PointEKF::updateIMU says it dropped.
 //  - imu_samples: IMU samples fused this call.
 //  - acc_saturated / gyro_saturated: of those, samples with at least one axis
 //    at or over satu_acc / satu_gyro.
