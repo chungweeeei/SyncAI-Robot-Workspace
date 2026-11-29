@@ -661,6 +661,16 @@ ros2 run tf2_ros tf2_echo <robot_id>/pointlio_odom <robot_id>/pointlio_body
   practically unique), and a 2-thread region per point gave the worker no
   work and kept it spinning between regions — on robot01 one worker per
   executor thread, ~0.4 core in all (2026-11-06).
+  So on both robots the loop runs on one thread (a Livox's and the M20's scans
+  both carry per-point time); the parallel one is a `PointCloud2` taken whole.
+  `MP_EN` is defined only when CMake finds OpenMP, through its target: a
+  toolchain without it builds the single-threaded loop with a warning, where
+  it used to fail on `#include <omp.h>`.
+- **No headers are installed.** The package is one executable; its static
+  library is not exported and nothing in the workspace includes its headers
+  (`map_builder/`'s `Config` / `State` are in the global namespace, fine
+  inside one binary). An `install/syncai_pointlio/include` from an earlier
+  build is stale and can be deleted.
 - **Lint is partly off.** `ament_cmake_copyright` and `cpplint` are disabled
   as they were upstream: `map_builder/` has no per-file licence headers (the
   package `LICENSE` covers it) and the ported files are not clang-format

@@ -129,23 +129,12 @@ def model_params_path(pkg_share: str, model: str) -> str:
     return os.path.join(pkg_share, "params", "models", f"{model}.yaml")
 
 
-def model_param_keys(path: str) -> set:
-    """The top-level parameter names the model's file sets for pointlio_node.
-
-    Read after model_params(), which has already refused a missing or
-    unreadable file, so a failure here is not expected and is not caught.
-    """
-    with open(path, encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
-    keys = set()
-    for section in data.values():
-        keys.update((section or {}).get("ros__parameters") or {})
-    return keys
-
-
 def model_params(path: str, model: str):
-    """Return the robot model's params file for this launch, or None when it
-    holds no key.
+    """Return the robot model's params file for this launch (None when it
+    holds no key) and the top-level parameter names it sets.
+
+    The names are what launch_setup needs to leave the model's own input
+    topics alone; they come from the one read of the file made here.
 
     Loaded after the factory params: this *model* of robot's sensors (the
     lidar's message type, the IMU's units and range, the IMU <- lidar
@@ -169,10 +158,15 @@ def model_params(path: str, model: str):
         if not isinstance(data, dict):
             raise ValueError("top level is not a mapping")
         keys = 0
+        names = set()
         for node, section in data.items():
             if not isinstance(section, dict) or "ros__parameters" not in section:
                 raise ValueError(f"'{node}' has no ros__parameters block")
-            keys += count_leaves(section["ros__parameters"] or {})
+            params = section["ros__parameters"] or {}
+            if not isinstance(params, dict):
+                raise ValueError(f"'{node}': ros__parameters is not a mapping")
+            keys += count_leaves(params)
+            names.update(params)
     except (OSError, ValueError, yaml.YAMLError) as e:
         raise RuntimeError(
             f"robot_model '{model}': '{path}' is unreadable ({e}); not starting on "
@@ -180,9 +174,9 @@ def model_params(path: str, model: str):
         ) from e
     if keys == 0:
         logger.info(f"robot_model '{model}': '{path}' holds no key; factory params as they are")
-        return None
+        return None, names
     logger.info(f"robot_model '{model}': '{path}' loaded, {keys} key(s) over the factory params")
-    return path
+    return path, names
 
 
 def launch_setup(context, *args, **kwargs):
@@ -199,7 +193,7 @@ def launch_setup(context, *args, **kwargs):
     model_path = LaunchConfiguration("model_params_file").perform(context)
     if not model_path:
         model_path = model_params_path(pkg_pointlio, robot_model)
-    model_overlay = model_params(model_path, robot_model)
+    model_overlay, model_keys = model_params(model_path, robot_model)
 
     # The Livox driver's topics (syncai_bringup, in the robot_id namespace),
     # for each input the model's file does not name itself (the M20's names
@@ -216,7 +210,6 @@ def launch_setup(context, *args, **kwargs):
     # m20.yaml wherever it sat in the list (robot01, 2026-11-24: subscribed to
     # /robot01/livox/lidar and received nothing). The frame overrides below are
     # dicts for the same reason they win: nothing else sets those keys.
-    model_keys = model_param_keys(model_path)
     livox_topics = {
         key: topic
         for key, topic in (

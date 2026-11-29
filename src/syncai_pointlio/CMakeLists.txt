@@ -31,14 +31,6 @@ endif()
 # the consumer side or its headers pull fmt back in.
 add_compile_definitions(SOPHUS_USE_BASIC_LOGGING)
 
-# Multi-processing switches (upstream names). MP_PROC_NUM=2 is the
-# OpenMP thread count for the point-to-plane residual loop; it was tuned for
-# the Jetson's core budget alongside the localizer and the costmaps. Only a
-# chunk of kMinParallelChunk points or more runs in parallel
-# (lidar_processor.cpp): a Livox scan's chunks are ~1 point each.
-add_definitions(-DMP_EN)
-add_definitions(-DMP_PROC_NUM=2)
-
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
@@ -62,9 +54,6 @@ find_package(PCL REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(Sophus REQUIRED)
 
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
-set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${OpenMP_C_FLAGS}")
-
 # The LIO core (map_builder/): the EKF, the IMU initialisation, the local map
 # and the point-to-plane update, with no ROS in it. A library of its own so
 # the node links it and a gtest links it without a ROS graph -- the map's
@@ -80,22 +69,41 @@ add_library(pointlio_map_builder STATIC
   src/map_builder/map_builder.cpp
 )
 target_include_directories(pointlio_map_builder PUBLIC
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:include>
+  ${CMAKE_CURRENT_SOURCE_DIR}/include
   ${PCL_INCLUDE_DIRS}
   ${EIGEN3_INCLUDE_DIRS})
 target_link_libraries(pointlio_map_builder PUBLIC
   ${PCL_LIBRARIES}
 )
 
+# Multi-processing switches (upstream names), for the point-to-plane residual
+# loop in lidar_processor.cpp, the only OpenMP in the package. MP_PROC_NUM=2
+# is its thread count, sized for the Jetson's core budget alongside the
+# localizer and the costmaps. Only a chunk of kMinParallelChunk points or more
+# runs in parallel: a scan with per-point time (a Livox's, the M20's) is
+# chunks of ~1 point, so on the robots this loop runs on one thread, and the
+# parallel one is a PointCloud2 taken whole (a simulated scan).
+#
+# Defined only when OpenMP is there, and through its target, so that a
+# toolchain without it builds the single-threaded loop: MP_EN used to be
+# defined whatever find_package(OpenMP QUIET) had found, and the first thing
+# to say so was `#include <omp.h>` failing in lidar_processor.cpp. PUBLIC,
+# because the library is static: whatever links it needs the OpenMP runtime.
+if(OpenMP_CXX_FOUND)
+  target_compile_definitions(pointlio_map_builder PRIVATE MP_EN MP_PROC_NUM=2)
+  target_link_libraries(pointlio_map_builder PUBLIC OpenMP::OpenMP_CXX)
+else()
+  message(WARNING
+    "syncai_pointlio: OpenMP not found; the residual loop is built single-threaded")
+endif()
+
 add_executable(pointlio_node
   src/main.cpp
   src/pointlio_node.cpp
   src/utils.cpp
 )
-target_include_directories(pointlio_node PUBLIC
-  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-  $<INSTALL_INTERFACE:include>)
+target_include_directories(pointlio_node PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include)
 ament_target_dependencies(pointlio_node
   rclcpp
   std_msgs
@@ -121,9 +129,10 @@ install(DIRECTORY launch params
   DESTINATION share/${PROJECT_NAME}
 )
 
-install(DIRECTORY include/
-  DESTINATION include
-)
+# No headers are installed: the package is one executable. Its static library
+# is not exported, nothing in the workspace includes these headers, and
+# map_builder/'s names (Config, State) are in the global namespace -- fine
+# inside one binary, not as something another package could include.
 
 if(BUILD_TESTING)
   find_package(ament_lint_auto REQUIRED)
