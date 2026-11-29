@@ -474,13 +474,13 @@ void LocalizerNode::timerCB()
   const rclcpp::Time now = rclcpp::Clock().now();
 
   const RoundInput in = snapshotRound(now);
-  const std::optional<double> alpha = decideRegistration(in);
-  if (!alpha) {
-    sendBroadCastTF(in.stamp);
-    return;
+  if (const std::optional<double> alpha = decideRegistration(in)) {
+    // Rough + refine ICP, and the offset updated when the round is accepted. A superseded
+    // round does not broadcast: reset_odometry is writing the offset, and the next tick
+    // takes the locked path above.
+    if (!commitRound(in, runRound(in), *alpha)) return;
   }
-  // Run rough + refine ICP and update the offset on success.
-  registerRound(in, *alpha);
+  sendBroadCastTF(in.stamp);
 }
 
 void LocalizerNode::applyBootGuessOnce()
@@ -583,8 +583,8 @@ RoundInput LocalizerNode::snapshotRound(const rclcpp::Time & now)
   RoundInput in;
   in.now = now;
   in.map = round_map;
-  in.service_pending = service_pending;
-  in.settling = settling;
+  in.kind =
+    service_pending ? RoundKind::kGuess : (settling ? RoundKind::kSettling : RoundKind::kTracking);
   in.start = initial_guess;
   in.odom = current_local;
   in.stamp = current_time;
@@ -596,8 +596,6 @@ RoundInput LocalizerNode::snapshotRound(const rclcpp::Time & now)
 std::optional<double> LocalizerNode::decideRegistration(const RoundInput & in)
 {
   const rclcpp::Time & now = in.now;
-  const bool service_pending = in.service_pending;
-  const bool settling = in.settling;
   const Pose3 & current_local = in.odom;
 
   // No map loaded: nothing to register against, so keep the offset (the identity until a map
@@ -615,14 +613,14 @@ std::optional<double> LocalizerNode::decideRegistration(const RoundInput & in)
   // last_send_tf_time has already moved on, so the next try is still paced
   // by update_hz underneath.
   if (
-    !service_pending && !settling && m_config.lost_backoff_interval > 0.0 &&
+    in.kind == RoundKind::kTracking && m_config.lost_backoff_interval > 0.0 &&
     m_state.not_converged_streak >= m_config.lost_backoff_after_rounds &&
     (now - m_state.last_not_converged_time).seconds() < m_config.lost_backoff_interval) {
     return std::nullopt;
   }
 
   double alpha = 1.0;
-  if (!service_pending && !settling) {
+  if (in.kind == RoundKind::kTracking) {
     const double moved_trans = (current_local.t - m_state.last_reg_odom.t).norm();
     const double moved_rot = rotationAngle(current_local.r, m_state.last_reg_odom.r);
     const bool moved =
@@ -640,71 +638,39 @@ std::optional<double> LocalizerNode::decideRegistration(const RoundInput & in)
   return alpha;
 }
 
-void LocalizerNode::registerRound(const RoundInput & in, double alpha)
+RoundReport LocalizerNode::runRound(const RoundInput & in)
 {
-  const rclcpp::Time & now = in.now;
-  const std::string & round_map = in.map;
-  const bool service_pending = in.service_pending;
-  const bool settling = in.settling;
-  const Pose3 & current_local = in.odom;
-  const builtin_interfaces::msg::Time & current_time = in.stamp;
-  const uint64_t reset_epoch = in.reset_epoch;
-  const std::vector<ScanRecord> & window = in.window;
-  M4F initial_guess = in.start;
+  RoundReport report;
 
   // The source: the window composed into the newest scan's body frame
   // (NodeConfig::track_accum_scans). With one scan the cloud goes in as it
   // is -- the single-scan path this node had until 2026-10, bit for bit.
-  CloudType::Ptr source = window.back().cloud;
-  if (window.size() > 1) {
-    source = accumulateScans(window, window.back().odom.inverse());
+  CloudType::Ptr source = in.window.back().cloud;
+  if (in.window.size() > 1) {
+    source = accumulateScans(in.window, in.window.back().odom.inverse());
   }
   m_localizer->setInput(source);
 
-  // From here to the broadcast is one registration round. Every exit that
-  // leaves the offset alone goes through this, so the stats line and the
-  // rebroadcast of the previous offset are never skipped.
-  auto finish = [&]() {
-    logRoundStats(now);
-    sendBroadCastTF(current_time);
-  };
-
-  // With no map loaded the target cloud is empty and align() returns false outright, before
-  // touching the guess. Normally loadInitialMap() has loaded it in the constructor; this only
-  // happens when map_path was unset or unreadable and no relocalize / initialpose has loaded one
-  // since.
-  const M4F pred = initial_guess;  // the odometry prediction, or the service guess
+  M4F solution = in.start;  // the odometry prediction, or the service guess
   AlignInfo info;
-  const bool result = m_localizer->align(initial_guess, info);
-  ++m_state.rounds_run;
+  const bool converged = m_localizer->align(solution, info);
   const bool backing_off = m_config.lost_backoff_interval > 0.0 &&
                            m_state.not_converged_streak >= m_config.lost_backoff_after_rounds;
-  // The health log's record of this round; each exit below fills in its
-  // outcome before finish().
-  HealthRound health_round;
-  health_round.time = now.seconds();
-  health_round.guess = service_pending || settling;
-  if (!result) {
-    health_round.outcome = HealthRound::kNotConverged;
-    recordHealthRound(health_round);
-    ++m_state.rounds_not_converged;
-    ++m_state.not_converged_streak;
-    m_state.last_not_converged_time = now;
+  if (!converged) {
     // Once per streak, on the round that crosses the threshold. It may land
     // while a guess is still being tried at full rate; the back-off applies
     // from the round after that guess is gone.
-    if (
-      m_config.lost_backoff_interval > 0.0 &&
-      m_state.not_converged_streak == m_config.lost_backoff_after_rounds) {
+    const int streak = m_state.not_converged_streak + 1;
+    if (m_config.lost_backoff_interval > 0.0 && streak == m_config.lost_backoff_after_rounds) {
       RCLCPP_WARN(
         this->get_logger(),
         "%d rounds in a row did not converge: registering every %.1f s instead of at %.1f Hz "
         "until one does (lost_backoff); a relocalize / initialpose / auto_localize / "
         "reset_odometry guess still runs at full rate",
-        m_state.not_converged_streak, m_config.lost_backoff_interval, m_config.update_hz);
+        streak, m_config.lost_backoff_interval, m_config.update_hz);
     }
-    finish();
-    return;
+    report.outcome = RoundOutcome::kNotConverged;
+    return report;
   }
   if (backing_off) {
     RCLCPP_INFO(
@@ -712,25 +678,23 @@ void LocalizerNode::registerRound(const RoundInput & in, double alpha)
       "a round converged again after %d that did not; back to %.1f Hz (lost_backoff off)",
       m_state.not_converged_streak, m_config.update_hz);
   }
-  m_state.not_converged_streak = 0;
 
   // The GICP solution is a float 4x4 at the end of a chain of float products
-  // (the offset's own re-orthonormalisation below has the full story); pull
-  // it back onto SO(3) before it goes into any more products.
-  Pose3 map_body = Pose3::fromM4F(initial_guess);
+  // (the offset's own re-orthonormalisation in acceptRound has the full story);
+  // pull it back onto SO(3) before it goes into any more products.
+  Pose3 map_body = Pose3::fromM4F(solution);
   map_body.r = normalizedRotation(map_body.r);
 
   const double inlier_ratio = info.inlierRatio();
+  report.inlier_ratio = inlier_ratio;
+  report.fitness = info.fitness_refine;
   if (m_config.min_inlier_ratio > 0.0 && inlier_ratio < m_config.min_inlier_ratio) {
-    ++m_state.rounds_low_inliers;
-    health_round.outcome = HealthRound::kLowInliers;
-    recordHealthRound(health_round);
     RCLCPP_WARN_THROTTLE(
       this->get_logger(), *this->get_clock(), 1000,
       "round dropped: refine inlier ratio %.2f < min_inlier_ratio %.2f", inlier_ratio,
       m_config.min_inlier_ratio);
-    finish();
-    return;
+    report.outcome = RoundOutcome::kLowInliers;
+    return report;
   }
 
   // Localizability (localizers/localizability.h): take GICP's correction
@@ -742,27 +706,24 @@ void LocalizerNode::registerRound(const RoundInput & in, double alpha)
   // logged in those cases.
   const Localizability loc =
     analyzeLocalizability(info.H, map_body.r, info.num_inliers, m_config.localizability);
-  const bool projectable = !service_pending && !settling && m_state.has_reg;
+  const bool projectable = in.kind == RoundKind::kTracking && m_state.has_reg;
   double dt_raw = 0.0, dt_proj = 0.0, dr_raw = 0.0, dr_proj = 0.0;
   if (projectable) {
     if (loc.transFullyDegenerate()) {
       // Nothing to take from this scan. last_reg_* is not advanced, so the
       // next tick registers again instead of waiting for the motion gate.
-      ++m_state.rounds_degenerate;
-      health_round.outcome = HealthRound::kDegenerate;
-      recordHealthRound(health_round);
       RCLCPP_WARN_THROTTLE(
         this->get_logger(), *this->get_clock(), 1000,
         "round degenerate: no translation direction constrained (lvl=%s inl=%.2f); odometry "
         "only this round",
         loc.levelString().c_str(), inlier_ratio);
-      finish();
-      return;
+      report.outcome = RoundOutcome::kDegenerate;
+      return report;
     }
     // The prediction is a float chain too (offset x odom, cast); normalise it
     // the same way before taking a difference against it.
-    const M3D pred_r = normalizedRotation(pred.block<3, 3>(0, 0).cast<double>());
-    const V3D pred_t = pred.block<3, 1>(0, 3).cast<double>();
+    const M3D pred_r = normalizedRotation(in.start.block<3, 3>(0, 0).cast<double>());
+    const V3D pred_t = in.start.block<3, 1>(0, 3).cast<double>();
     const V3D dt = map_body.t - pred_t;
     const M3D dR_raw = map_body.r * pred_r.transpose();
     const Eigen::AngleAxisd aa(dR_raw);
@@ -773,18 +734,19 @@ void LocalizerNode::registerRound(const RoundInput & in, double alpha)
     dt_proj = dt_p.norm();
     dr_raw = dtheta.norm();
     dr_proj = dtheta_p.norm();
-    if ((dt_p - dt).norm() > 1e-9 || (dtheta_p - dtheta).norm() > 1e-9) {
-      ++m_state.rounds_projected;
-    }
+    report.projected = (dt_p - dt).norm() > 1e-9 || (dtheta_p - dtheta).norm() > 1e-9;
+    // The correction is only measured on a projectable round; a guess or
+    // settle round's is a discontinuity by design.
+    report.correction = RoundCorrection{dt_raw, dr_raw};
     map_body.t = pred_t + dt_p;
     map_body.r =
       (dr_proj > 1e-12 ? Eigen::AngleAxisd(dr_proj, dtheta_p / dr_proj).toRotationMatrix()
                        : M3D::Identity()) *
       pred_r;
   }
-  // One line per accepted round: the eigenvalues (per inlier, map frame,
-  // weakest first) are what the localizability thresholds are tuned from,
-  // and dt / dr show how much of the correction the projection kept.
+  // One line per round that got this far: the eigenvalues (per inlier, map
+  // frame, weakest first) are what the localizability thresholds are tuned
+  // from, and dt / dr show how much of the correction the projection kept.
   RCLCPP_INFO(
     this->get_logger(),
     "loc: t-eig=(%.3g %.3g %.3g) r-eig=(%.3g %.3g %.3g) lvl=%s weak=%.0fdeg inl=%.2f ms=%.1f "
@@ -797,7 +759,7 @@ void LocalizerNode::registerRound(const RoundInput & in, double alpha)
   // The jump gate (NodeConfig::jump_gate_*), against the last ACCEPTED body
   // pose and never the prediction -- a diverged Point-LIO makes the prediction
   // garbage while GICP's answer is right, and that answer must get through.
-  // The flag reads once per successful align, as before, and exempts the
+  // The flag reads once per round that reaches the gate, and exempts the
   // round that straddles reset_odometry's jump.
   //
   // dt is the two scans' stamp difference, not the timer's: the poses
@@ -807,40 +769,95 @@ void LocalizerNode::registerRound(const RoundInput & in, double alpha)
   // as 1.6-3 m/s, and the loc_1022 dp replay rejected 8 correct rounds. The
   // 0.2 s floor stays: it bounds the allowance for two scans 0.1 s apart, or
   // one scan registered twice, where the correction alone is the motion.
-  const double scan_dt = rclcpp::Time(current_time).seconds() - m_state.last_reg_stamp;
-  const bool skip_speed = m_state.skip_speed_check.exchange(false);
+  report.scan_dt = rclcpp::Time(in.stamp).seconds() - m_state.last_reg_stamp;
+  report.skip_speed = m_state.skip_speed_check.exchange(false);
   if (
-    m_config.jump_gate_enabled && m_state.has_reg && !service_pending && !settling && !skip_speed) {
-    const double dt_s = std::max(scan_dt, 0.2);
+    m_config.jump_gate_enabled && m_state.has_reg && in.kind == RoundKind::kTracking &&
+    !report.skip_speed) {
+    const double dt_s = std::max(report.scan_dt, 0.2);
     const double jump_t = (map_body.t - m_state.last_reg_map_body.t).norm();
     const double jump_r = rotationAngle(map_body.r, m_state.last_reg_map_body.r);
     if (jump_t > m_config.max_jump_speed * dt_s || jump_r > m_config.max_jump_rot_speed * dt_s) {
-      ++m_state.jump_reject_streak;
-      if (m_state.jump_reject_streak <= m_config.jump_reject_max_streak) {
-        ++m_state.rounds_jump_rejected;
-        health_round.outcome = HealthRound::kJumpRejected;
-        recordHealthRound(health_round);
+      const int streak = m_state.jump_reject_streak + 1;
+      if (streak <= m_config.jump_reject_max_streak) {
         RCLCPP_WARN(
           this->get_logger(),
           "jump rejected (%d/%d): body moved %.2f m / %.1f deg in %.2f s, over jump_gate.max_speed "
           "%.1f m/s / max_rot_speed %.1f rad/s; coasting on odometry",
-          m_state.jump_reject_streak, m_config.jump_reject_max_streak, jump_t,
-          jump_r * 180.0 / M_PI, dt_s, m_config.max_jump_speed, m_config.max_jump_rot_speed);
-        finish();
-        return;
+          streak, m_config.jump_reject_max_streak, jump_t, jump_r * 180.0 / M_PI, dt_s,
+          m_config.max_jump_speed, m_config.max_jump_rot_speed);
+        report.outcome = RoundOutcome::kJumpRejected;
+        return report;
       }
       RCLCPP_WARN(
         this->get_logger(),
         "accepting a %.2f m / %.1f deg jump after %d rejected rounds "
         "(jump_gate.max_reject_streak): "
         "the reference pose, not this one, is now taken to be the wrong one",
-        jump_t, jump_r * 180.0 / M_PI, m_state.jump_reject_streak - 1);
+        jump_t, jump_r * 180.0 / M_PI, streak - 1);
     }
   }
-  m_state.jump_reject_streak = 0;
+
+  report.map_body = map_body;
+  report.outcome = RoundOutcome::kAccepted;
+  return report;
+}
+
+bool LocalizerNode::commitRound(const RoundInput & in, RoundReport report, double alpha)
+{
+  // The lost_backoff streak counts align()s that did not converge; one that did clears it,
+  // whatever the gates after it decided.
+  if (report.outcome != RoundOutcome::kNotConverged) m_state.not_converged_streak = 0;
+  if (report.projected) ++m_state.rounds_projected;
+
+  switch (report.outcome) {
+    case RoundOutcome::kNotConverged:
+      ++m_state.not_converged_streak;
+      m_state.last_not_converged_time = in.now;
+      break;
+    case RoundOutcome::kJumpRejected:
+      ++m_state.jump_reject_streak;
+      break;
+    case RoundOutcome::kLowInliers:
+    case RoundOutcome::kDegenerate:
+      break;
+    case RoundOutcome::kAccepted:
+      m_state.jump_reject_streak = 0;
+      if (!acceptRound(in, report, alpha)) report.outcome = RoundOutcome::kSuperseded;
+      break;
+    case RoundOutcome::kSuperseded:
+      // Only acceptRound makes one, just above.
+      break;
+  }
+  ++m_state.rounds_by_outcome[static_cast<std::size_t>(report.outcome)];
+  if (report.outcome == RoundOutcome::kSuperseded) return false;
+
+  HealthRound health_round;
+  health_round.time = in.now.seconds();
+  health_round.outcome = report.outcome;
+  health_round.guess = in.kind != RoundKind::kTracking;
+  if (report.outcome == RoundOutcome::kAccepted) {
+    health_round.has_corr = report.correction.has_value();
+    if (report.correction) {
+      health_round.corr_t = report.correction->translation;
+      health_round.corr_r = report.correction->rotation;
+    }
+    health_round.inlier_ratio = report.inlier_ratio;
+    health_round.fitness = report.fitness;
+  }
+  recordHealthRound(health_round);
+  logRoundStats(in.now);
+  return true;
+}
+
+bool LocalizerNode::acceptRound(const RoundInput & in, const RoundReport & report, double alpha)
+{
+  const rclcpp::Time & now = in.now;
+  const Pose3 & current_local = in.odom;
+  const Pose3 & map_body = report.map_body;
 
   // Re-orthonormalize: the ICP solution and the odom rotation are chained float products (and
-  // are fed back into initial_guess on the next round), so accumulated error drifts R off
+  // are fed back into the next round's prediction), so accumulated error drifts R off
   // SO(3), and the norm of the quaternion it is converted to at broadcast time drifts with it
   // (tf2 denormalized-quaternion warning, and the skew/scale gets read as a spurious
   // displacement). Pull it back to a valid rotation. The blending path adds one more product
@@ -871,7 +888,7 @@ void LocalizerNode::registerRound(const RoundInput & in, double alpha)
     // A reset_odometry began while this round was registering: its pose is
     // in the old odometry, and the service may already have written the
     // new run's seed. Drop the round rather than overwrite it.
-    if (m_state.reset_epoch != reset_epoch) return;
+    if (m_state.reset_epoch != in.reset_epoch) return false;
     m_state.last_offset.r = cand_r;
     m_state.last_offset.t = cand_t;
   }
@@ -884,9 +901,9 @@ void LocalizerNode::registerRound(const RoundInput & in, double alpha)
   // is trusted on convergence alone, and so is the first round after a
   // reset_odometry, whose odometry jumped back to the origin.
   bool trusted = true;
-  if (m_state.has_reg && !service_pending && !skip_speed) {
+  if (m_state.has_reg && in.kind != RoundKind::kGuess && !report.skip_speed) {
     // Same scan-stamp interval as the jump gate, for the same reason.
-    const double dt = std::max(scan_dt, 0.05);
+    const double dt = std::max(report.scan_dt, 0.05);
     const double speed = (current_local.t - m_state.last_reg_odom.t).norm() / dt;
     if (speed > m_config.max_lio_speed) {
       trusted = false;
@@ -900,38 +917,27 @@ void LocalizerNode::registerRound(const RoundInput & in, double alpha)
 
   m_state.last_reg_odom = current_local;
   m_state.last_reg_time = now;
-  m_state.last_reg_stamp = rclcpp::Time(current_time).seconds();
+  m_state.last_reg_stamp = rclcpp::Time(in.stamp).seconds();
   m_state.has_reg = true;
   // The jump gate's reference: the projected solution, before the backstop
   // blend, which is a filter on the broadcast and not a measurement.
   m_state.last_reg_map_body = map_body;
-  ++m_state.rounds_accepted;
-  // The correction is only measured on a projectable round (dt_raw / dr_raw
-  // above); a guess or settle round's is a discontinuity by design.
-  health_round.outcome = HealthRound::kAccepted;
-  health_round.has_corr = projectable;
-  health_round.corr_t = dt_raw;
-  health_round.corr_r = dr_raw;
-  health_round.inlier_ratio = inlier_ratio;
-  health_round.fitness = info.fitness_refine;
-  recordHealthRound(health_round);
 
   if (trusted) {
     std::lock_guard<std::mutex> lock(m_state.service_mutex);
     m_state.has_good = true;
     m_state.good_map_body = Pose3{cand_r, cand_t} * current_local;
   }
-  // `pred` is the guess this round started from when it had one; one queued
-  // since has not been registered against and is left for the next round.
-  m_estimate.accept(service_pending ? std::optional<M4F>(pred) : std::nullopt);
+  // A guess round began from in.start; a guess queued since has not been
+  // registered against and is left for the next round.
+  m_estimate.accept(in.kind == RoundKind::kGuess ? std::optional<M4F>(in.start) : std::nullopt);
   m_state.guess_seen_valid = false;
 
   // Only an ordinary tracking round is a pose worth booting from: a service
   // guess and its settle window are still converging, and an untrusted round
   // may be riding a diverging Point-LIO.
-  if (trusted && !service_pending && !settling) maybeSaveLastPose(now, round_map);
-
-  finish();
+  if (trusted && in.kind == RoundKind::kTracking) maybeSaveLastPose(now, in.map);
+  return true;
 }
 
 namespace
@@ -1142,18 +1148,22 @@ void LocalizerNode::logRoundStats(const rclcpp::Time & now)
 {
   if ((now - m_state.last_stats_log).seconds() < 60.0) return;
   m_state.last_stats_log = now;
-  if (m_state.rounds_run == 0) return;
+  auto count = [this](RoundOutcome outcome) {
+    return static_cast<unsigned long long>(
+      m_state.rounds_by_outcome[static_cast<std::size_t>(outcome)]);
+  };
+  // "run" is every round that reached align(): the outcomes add up to it.
+  unsigned long long run = 0;
+  for (const uint64_t n : m_state.rounds_by_outcome) run += n;
+  if (run == 0) return;
   RCLCPP_INFO(
     this->get_logger(),
     "loc stats (since start): run=%llu accepted=%llu not_converged=%llu low_inliers=%llu "
-    "degenerate=%llu jump_rejected=%llu projected=%llu",
-    static_cast<unsigned long long>(m_state.rounds_run),
-    static_cast<unsigned long long>(m_state.rounds_accepted),
-    static_cast<unsigned long long>(m_state.rounds_not_converged),
-    static_cast<unsigned long long>(m_state.rounds_low_inliers),
-    static_cast<unsigned long long>(m_state.rounds_degenerate),
-    static_cast<unsigned long long>(m_state.rounds_jump_rejected),
-    static_cast<unsigned long long>(m_state.rounds_projected));
+    "degenerate=%llu jump_rejected=%llu projected=%llu superseded=%llu",
+    run, count(RoundOutcome::kAccepted), count(RoundOutcome::kNotConverged),
+    count(RoundOutcome::kLowInliers), count(RoundOutcome::kDegenerate),
+    count(RoundOutcome::kJumpRejected), static_cast<unsigned long long>(m_state.rounds_projected),
+    count(RoundOutcome::kSuperseded));
 }
 
 void LocalizerNode::recordHealthRound(const HealthRound & round)
@@ -1184,13 +1194,13 @@ void LocalizerNode::updateHealth(double now)
   double inl_sum = 0.0, inl_min = 1.0, fit_max = 0.0;
   double last_accepted = -1.0;
   for (const HealthRound & r : m_state.health_rounds) {
-    if (r.outcome == HealthRound::kAccepted) last_accepted = r.time;
+    if (r.outcome == RoundOutcome::kAccepted) last_accepted = r.time;
     if (r.guess) {
       ++guess_rounds;
       continue;
     }
     switch (r.outcome) {
-      case HealthRound::kAccepted:
+      case RoundOutcome::kAccepted:
         ++accepted;
         ++inl_n;
         inl_sum += r.inlier_ratio;
@@ -1203,17 +1213,20 @@ void LocalizerNode::updateHealth(double now)
           corr_r_max = std::max(corr_r_max, r.corr_r);
         }
         break;
-      case HealthRound::kNotConverged:
+      case RoundOutcome::kNotConverged:
         ++not_converged;
         break;
-      case HealthRound::kLowInliers:
+      case RoundOutcome::kLowInliers:
         ++low_inliers;
         break;
-      case HealthRound::kDegenerate:
+      case RoundOutcome::kDegenerate:
         ++degenerate;
         break;
-      case HealthRound::kJumpRejected:
+      case RoundOutcome::kJumpRejected:
         ++jump_rejected;
+        break;
+      case RoundOutcome::kSuperseded:
+        // Never recorded: the round's result was dropped with it.
         break;
     }
   }

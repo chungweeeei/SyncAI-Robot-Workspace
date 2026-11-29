@@ -43,6 +43,7 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <tf2_ros/transform_broadcaster.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -322,12 +323,31 @@ enum class Health {
   kOk,
 };
 
+// What a round is for, decided when it is snapshotted. Every gate below asks this, never
+// "is a guess pending" and "are we settling" separately.
+enum class RoundKind {
+  kGuess,     // starts from a pending guess: no gate, no blend, no projection
+  kSettling,  // within post_reloc_settle of one: the same, from the odometry prediction
+  kTracking,  // the ordinary round
+};
+
+// How a round that reached align() ended. commitRound handles each one, and is the only place
+// that does; the `loc stats:` counters are indexed by it.
+enum class RoundOutcome {
+  kAccepted,
+  kNotConverged,
+  kLowInliers,
+  kDegenerate,
+  kJumpRejected,
+  kSuperseded,  // a reset_odometry began while it was registering: its result is dropped
+};
+constexpr std::size_t kRoundOutcomes = 6;
+
 // One registration round as the health log sees it. Timer thread only.
 struct HealthRound
 {
-  enum Outcome { kAccepted, kNotConverged, kLowInliers, kDegenerate, kJumpRejected };
   double time = 0.0;  // wall seconds, the timer's clock
-  Outcome outcome = kAccepted;
+  RoundOutcome outcome = RoundOutcome::kAccepted;
   // A guess or settle round: a discontinuity by design, so its correction
   // and its failures say nothing about tracking quality.
   bool guess = false;
@@ -355,11 +375,8 @@ struct RoundInput
   // The loaded map's name at the snapshot: a relocalize that switched maps since makes the
   // round's pose one on the previous map, and the last pose file is not written from it.
   std::string map;
-  // A guess is pending, and this round starts from it rather than from odometry.
-  bool service_pending = false;
-  // Inside post_reloc_settle after a guess: full rate and full alpha, like the guess itself.
-  bool settling = false;
-  // The pending guess, or offset x odometry (map_T_body either way).
+  RoundKind kind = RoundKind::kTracking;
+  // The pending guess (kGuess), or offset x odometry (map_T_body either way).
   M4F start = M4F::Identity();
   // The newest scan's odometry pose and stamp, and the reset_epoch they were read under.
   Pose3 odom;
@@ -367,6 +384,35 @@ struct RoundInput
   uint64_t reset_epoch = 0;
   // The newest track_accum_scans records, the newest last.
   std::vector<ScanRecord> window;
+};
+
+// GICP's pose against the odometry prediction, before the localizability projection (m / rad):
+// the `loc:` line's first dt / dr, and what the health log's corrections are.
+struct RoundCorrection
+{
+  double translation = 0.0;
+  double rotation = 0.0;
+};
+
+// What runRound found. commitRound applies it.
+struct RoundReport
+{
+  RoundOutcome outcome = RoundOutcome::kNotConverged;
+  // kAccepted: map_T_body of the newest scan, after the localizability projection.
+  Pose3 map_body;
+  // The projection changed the correction (counted whatever the gates after it decided).
+  bool projected = false;
+  // A tracking round with a previous registration to predict from; none on a guess or settle
+  // round, whose correction is a discontinuity by design.
+  std::optional<RoundCorrection> correction;
+  // The refine stage's, from align(): valid once it converged.
+  double inlier_ratio = 0.0;
+  double fitness = 0.0;
+  // The round read skip_speed_check: it straddles reset_odometry's jump, and the speed checks
+  // do not apply to it.
+  bool skip_speed = false;
+  // This scan's stamp minus the last accepted round's.
+  double scan_dt = 0.0;
 };
 
 struct NodeState
@@ -449,12 +495,7 @@ struct NodeState
   // line a minute so a replay's acceptance rate can be read off the log
   // without counting `refine:` lines. "run" is rounds that reached align();
   // gate-skipped ticks are not rounds.
-  uint64_t rounds_run = 0;
-  uint64_t rounds_accepted = 0;
-  uint64_t rounds_not_converged = 0;
-  uint64_t rounds_low_inliers = 0;
-  uint64_t rounds_degenerate = 0;
-  uint64_t rounds_jump_rejected = 0;
+  std::array<uint64_t, kRoundOutcomes> rounds_by_outcome{};
   uint64_t rounds_projected = 0;
   rclcpp::Time last_stats_log{0, 0, RCL_SYSTEM_TIME};
 
@@ -620,8 +661,17 @@ private:
   // The blend weight to register with, or nullopt to rebroadcast the offset and skip the
   // round: no map, lost and backing off, or parked and recently registered.
   std::optional<double> decideRegistration(const RoundInput & in);
-  // One registration round, from align to the broadcast.
-  void registerRound(const RoundInput & in, double alpha);
+  // One registration round: align, the localizability projection and the jump gate. It reads
+  // the state and changes none of it, but for taking skip_speed_check.
+  RoundReport runRound(const RoundInput & in);
+  // The one place a round changes the state: streaks, counters, the health log, and for an
+  // accepted round the offset. False when the round was superseded and nothing is to be
+  // broadcast.
+  bool commitRound(const RoundInput & in, RoundReport report, double alpha);
+  // commitRound's accepted case: the offset, the references the next round measures against,
+  // the trusted pose, the pending guess, the last pose file. False when a reset_odometry
+  // began meanwhile, with nothing written.
+  bool acceptRound(const RoundInput & in, const RoundReport & report, double alpha);
 
   // One `loc stats:` line a minute from the round counters in NodeState.
   void logRoundStats(const rclcpp::Time & now);
