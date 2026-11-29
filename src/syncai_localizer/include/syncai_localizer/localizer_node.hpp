@@ -64,6 +64,7 @@
 #include "syncai_localizer/localizers/commons.h"
 #include "syncai_localizer/localizers/estimate_state.h"
 #include "syncai_localizer/localizers/global_localizer.h"
+#include "syncai_localizer/localizers/guarded.h"
 #include "syncai_localizer/localizers/health_judge.h"
 #include "syncai_localizer/localizers/icp_localizer.h"
 #include "syncai_localizer/localizers/last_pose_store.h"
@@ -393,12 +394,53 @@ struct RoundReport
   double scan_dt = 0.0;
 };
 
+// What syncCB writes and the timer and the services read: the newest synchronised scan and
+// what is derived from it, and the offset broadcast against it. All of it is reached through
+// NodeState::intake's lock.
+struct Intake
+{
+  // A cloud + odom pair has arrived (and local_frame was adopted from it).
+  bool message_received = false;
+  builtin_interfaces::msg::Time last_message_time;
+  CloudType::Ptr last_cloud = std::make_shared<CloudType>();
+  Pose3 last_odom;    // localmap_T_body
+  Pose3 last_offset;  // map_T_localmap: written by an accepted round and by reset_odometry's seed
+  // The last GlobalLocConfig::accum_scans synchronised clouds, newest at the back. Each is its
+  // own allocation, so a snapshot of the pointers stays valid while syncCB keeps going.
+  std::deque<ScanRecord> recent_scans;
+
+  // The health log's measure of Point-LIO: its speed between consecutive pairs (wall seconds,
+  // m/s), the pair those speeds are measured from (cleared at reset_odometry's boundary, where
+  // the odometry jumps to the origin by design), and when the last pair arrived (NO_ODOM).
+  std::deque<std::pair<double, double>> lio_speeds;
+  struct OdomSample
+  {
+    V3D t = V3D::Zero();
+    double stamp = 0.0;
+  };
+  std::optional<OdomSample> prev_odom;
+  double last_pair_wall = 0.0;
+
+  // reset_odometry's gate on the input.
+  //  - intake_paused: syncCB drops everything -- the old run's tail is still in flight when
+  //    the reset lands.
+  //  - lio_boundary: afterwards, syncCB drops every pair stamped at or before ResetLIO's
+  //    last_odom_time, the same gate pgo_node uses. None until the first reset.
+  //  - scan_seq: pairs accepted so far, so the service can wait for the new run's first.
+  //  - reset_epoch: bumped when a reset starts; a timer round that snapshotted an older epoch
+  //    drops its result instead of writing an old-run offset over the new run's seed.
+  bool intake_paused = false;
+  std::optional<double> lio_boundary;
+  uint64_t scan_seq = 0;
+  uint64_t reset_epoch = 0;
+};
+
 struct NodeState
 {
-  std::mutex message_mutex;
+  Guarded<Intake> intake;
+  // The trusted pose below: written by the timer, read by reset_odometry.
   std::mutex service_mutex;
 
-  bool message_received = false;
   // The start pose from config has not been applied yet. Only the timer thread touches it (set
   // during construction, then read and written only in timerCB once spin has started), so it
   // needs no lock.
@@ -413,12 +455,6 @@ struct NodeState
     std::chrono::steady_clock::time_point time;
   };
   std::optional<SentTransform> tf_sent;
-  builtin_interfaces::msg::Time last_message_time;
-  CloudType::Ptr last_cloud = std::make_shared<CloudType>();
-  // The last GlobalLocConfig::accum_scans synchronised clouds, newest at the
-  // back (message_mutex). Each is its own allocation, so a snapshot of the
-  // pointers stays valid while syncCB keeps going.
-  std::deque<ScanRecord> recent_scans;
   // The PCD the localizer currently registers against, set on every
   // successful loadMap; auto_localize reads poses.txt beside it. Only written
   // during construction and on the services' callback group, and only read on
@@ -444,8 +480,6 @@ struct NodeState
   // When updateHealth last judged a round LOST (wall seconds, its clock), before the recover
   // hysteresis, for NodeConfig::last_pose_after_lost_sec. Timer thread only.
   std::optional<double> health_last_lost;
-  Pose3 last_odom;    // localmap_T_body
-  Pose3 last_offset;  // map_T_localmap
 
   // The last *accepted* registration (timer thread only): what the next round's
   // gates measure against. None before the first, when no gate applies.
@@ -483,26 +517,11 @@ struct NodeState
   uint64_t rounds_projected = 0;
   rclcpp::Time last_stats_log{0, 0, RCL_SYSTEM_TIME};
 
-  // The health log (NodeConfig::health_*).
-  //  - health_rounds: the window's rounds, oldest first (timer thread only).
-  //  - lio_speeds (message_mutex): Point-LIO's speed between consecutive
-  //    synchronised pairs, (wall seconds, m/s), written by syncCB.
-  //  - prev_odom (message_mutex): the pair those speeds are measured from;
-  //    cleared at reset_odometry's boundary, where the odometry jumps to the
-  //    origin by design.
-  //  - last_pair_wall (message_mutex): when the last pair was accepted, for
-  //    NO_ODOM.
+  // The health log (NodeConfig::health_*), timer thread only.
+  //  - health_rounds: the window's rounds, oldest first.
   //  - health: the state logged last, since when and why, with the better
-  //    state waiting out health_recover_sec (timer thread only).
+  //    state waiting out health_recover_sec.
   std::deque<HealthRound> health_rounds;
-  std::deque<std::pair<double, double>> lio_speeds;
-  struct OdomSample
-  {
-    V3D t = V3D::Zero();
-    double stamp = 0.0;
-  };
-  std::optional<OdomSample> prev_odom;
-  double last_pair_wall = 0.0;
   HealthHysteresis health;
   double last_health_eval = 0.0;
   double last_health_summary = 0.0;
@@ -512,26 +531,12 @@ struct NodeState
   // default seed. Written by the timer, read by the service (service_mutex).
   std::optional<Pose3> good_map_body;
 
-  // reset_odometry's hold on the pipeline while Point-LIO restarts.
+  // reset_odometry's hold on the pipeline while Point-LIO restarts (Intake has the rest).
   //  - lio_resetting: the timer only rebroadcasts the TF, no registration,
   //    no write to last_offset (which the service writes meanwhile).
-  //  - intake_paused (message_mutex): syncCB drops everything -- the old
-  //    run's tail is still in flight when the reset lands.
-  //  - lio_boundary (message_mutex): afterwards, syncCB drops every pair
-  //    stamped at or before ResetLIO's last_odom_time, the same gate pgo_node
-  //    uses. None until the first reset, i.e. nothing is dropped.
-  //  - scan_seq (message_mutex): pairs accepted so far, so the service can
-  //    wait for the first one of the new run.
-  //  - reset_epoch (message_mutex): bumped when a reset starts; a timer round
-  //    that snapshotted an older epoch drops its result instead of writing
-  //    an old-run offset over the new run's seed.
   //  - skip_speed_check: the next registration straddles the odometry jump;
   //    measuring LIO speed across it would read the jump as divergence.
   std::atomic<bool> lio_resetting{false};
-  bool intake_paused = false;
-  std::optional<double> lio_boundary;
-  uint64_t scan_seq = 0;
-  uint64_t reset_epoch = 0;
   std::atomic<bool> skip_speed_check{false};
 };
 
@@ -569,9 +574,10 @@ public:
     const sensor_msgs::msg::PointCloud2::ConstSharedPtr & cloud_msg,
     const nav_msgs::msg::Odometry::ConstSharedPtr & odom_msg);
 
-  // Broadcast map -> local_frame at `time` with the current offset, unless it
-  // is the transform last sent and tf_keepalive_sec has not passed since.
-  void sendBroadCastTF(const builtin_interfaces::msg::Time & time);
+  // Broadcast map -> local_frame with the current offset at `stamp`, or at the newest scan's
+  // stamp when none is given, unless it is the transform last sent and tf_keepalive_sec has
+  // not passed since. The offset and the stamp are read under one lock.
+  void sendBroadCastTF(const std::optional<builtin_interfaces::msg::Time> & stamp = std::nullopt);
 
   // `relocalize`: (re)load a map and store the request's RAW 6-DOF pose as the
   // next guess. Runs on the services' callback group.

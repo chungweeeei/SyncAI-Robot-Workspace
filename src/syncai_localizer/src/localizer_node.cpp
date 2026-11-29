@@ -453,17 +453,15 @@ void LocalizerNode::timerCB()
   // state to report, and "not converged" is what keeps an operator from confirming a position
   // nothing has estimated.
   publishStatusIfChanged();
-  if (!m_state.message_received) return;
+  if (!m_state.intake.lock()->message_received) return;
 
   applyBootGuessOnce();
 
   // reset_odometry owns last_offset while Point-LIO restarts: keep the TF
-  // alive (under message_mutex, which the service writes the offset under)
-  // and register nothing -- the odometry is either the diverged old run or
-  // not there yet.
+  // alive and register nothing -- the odometry is either the diverged old run
+  // or not there yet.
   if (m_state.lio_resetting.load()) {
-    std::lock_guard<std::mutex> lock(m_state.message_mutex);
-    sendBroadCastTF(m_state.last_message_time);
+    sendBroadCastTF();
     return;
   }
 
@@ -471,10 +469,10 @@ void LocalizerNode::timerCB()
 
   // Check the time since the last TF publish; if it is under 1 / update_hz, republish the
   // previous TF.
-  bool update_tf = diff.seconds() > (1.0 / m_config.update_hz) && m_state.message_received;
+  bool update_tf = diff.seconds() > (1.0 / m_config.update_hz);
 
   if (!update_tf) {
-    sendBroadCastTF(m_state.last_message_time);
+    sendBroadCastTF();
     return;
   }
 
@@ -560,18 +558,18 @@ RoundInput LocalizerNode::snapshotRound(const rclcpp::Time & now)
   uint64_t reset_epoch = 0;
   std::vector<ScanRecord> window;
   {
-    std::lock_guard<std::mutex> lock(m_state.message_mutex);
-    reset_epoch = m_state.reset_epoch;
-    current_local = m_state.last_odom;
-    current_time = m_state.last_message_time;
-    if (!service_pending) initial_guess = (m_state.last_offset * m_state.last_odom).toM4F();
+    auto intake = m_state.intake.lock();
+    reset_epoch = intake->reset_epoch;
+    current_local = intake->last_odom;
+    current_time = intake->last_message_time;
+    if (!service_pending) initial_guess = (intake->last_offset * intake->last_odom).toM4F();
     // The newest track_accum_scans records; the newest one is the scan
     // last_cloud / last_odom came from (syncCB writes them together).
     const std::size_t want = static_cast<std::size_t>(m_config.track_accum_scans);
-    const std::size_t n = std::min(want, m_state.recent_scans.size());
+    const std::size_t n = std::min(want, intake->recent_scans.size());
     window.assign(
-      m_state.recent_scans.end() - static_cast<std::ptrdiff_t>(n), m_state.recent_scans.end());
-    if (window.empty()) window.push_back({m_state.last_cloud, m_state.last_odom});
+      intake->recent_scans.end() - static_cast<std::ptrdiff_t>(n), intake->recent_scans.end());
+    if (window.empty()) window.push_back({intake->last_cloud, intake->last_odom});
   }
 
   // A relocalize (or the config initial pose, which reaches us the same way)
@@ -875,22 +873,22 @@ bool LocalizerNode::acceptRound(const RoundInput & in, const RoundReport & repor
   // used to) would mix a blended rotation into an unblended translation.
   // Eigen's slerp picks the short arc itself, so no sign fix-up is needed.
   const auto & reg = m_state.last_reg;
-  if (alpha < 1.0 && reg) {
-    cand_q = Eigen::Quaterniond(m_state.last_offset.r).slerp(alpha, cand_q);
-    cand_r = cand_q.toRotationMatrix();
-    cand_t = (1.0 - alpha) * m_state.last_offset.t + alpha * cand_t;
-  }
   {
-    // Locked since reset_odometry: the services' thread now reads the
-    // offset (currentMapPose) and writes it (the seed), so a torn Eigen
-    // read is no longer only a cosmetic risk.
-    std::lock_guard<std::mutex> lock(m_state.message_mutex);
+    // The services' thread reads the offset (currentMapPose) and writes it
+    // (reset_odometry's seed), so the blend reads it under the same lock it
+    // is replaced under.
+    auto intake = m_state.intake.lock();
     // A reset_odometry began while this round was registering: its pose is
     // in the old odometry, and the service may already have written the
     // new run's seed. Drop the round rather than overwrite it.
-    if (m_state.reset_epoch != in.reset_epoch) return false;
-    m_state.last_offset.r = cand_r;
-    m_state.last_offset.t = cand_t;
+    if (intake->reset_epoch != in.reset_epoch) return false;
+    if (alpha < 1.0 && reg) {
+      cand_q = Eigen::Quaterniond(intake->last_offset.r).slerp(alpha, cand_q);
+      cand_r = cand_q.toRotationMatrix();
+      cand_t = (1.0 - alpha) * intake->last_offset.t + alpha * cand_t;
+    }
+    intake->last_offset.r = cand_r;
+    intake->last_offset.t = cand_t;
   }
 
   // Is this registration worth remembering as reset_odometry's seed? Only
@@ -1115,10 +1113,10 @@ void LocalizerNode::updateHealth(double now)
   in.stats = summarizeWindow(m_state.health_rounds);
   double last_pair = 0.0;
   {
-    std::lock_guard<std::mutex> lock(m_state.message_mutex);
-    in.received = m_state.message_received;
-    last_pair = m_state.last_pair_wall;
-    for (const auto & s : m_state.lio_speeds) {
+    auto intake = m_state.intake.lock();
+    in.received = intake->message_received;
+    last_pair = intake->last_pair_wall;
+    for (const auto & s : intake->lio_speeds) {
       if (now - s.first <= window) in.lio_max = std::max(in.lio_max, s.second);
     }
   }
@@ -1205,32 +1203,32 @@ void LocalizerNode::syncCB(
   CloudType::Ptr cloud = std::make_shared<CloudType>();
   pcl::fromROSMsg(*cloud_msg, *cloud);
 
-  std::lock_guard<std::mutex> lock(m_state.message_mutex);
+  auto intake = m_state.intake.lock();
 
   // reset_odometry's gate: nothing while Point-LIO restarts, then only the
   // new run -- strictly after ResetLIO's last_odom_time. Both stamps, because
   // ApproximateTime could pair an old-run cloud with a new-run odom. Same
   // formula as pointlio's Utils::getSec, so the comparison is exact.
-  if (m_state.intake_paused) return;
+  if (intake->intake_paused) return;
   auto sec = [](const builtin_interfaces::msg::Time & t) {
     return static_cast<double>(t.sec) + static_cast<double>(t.nanosec) * 1e-9;
   };
   if (
-    m_state.lio_boundary && (sec(odom_msg->header.stamp) <= *m_state.lio_boundary ||
-                             sec(cloud_msg->header.stamp) <= *m_state.lio_boundary)) {
+    intake->lio_boundary && (sec(odom_msg->header.stamp) <= *intake->lio_boundary ||
+                             sec(cloud_msg->header.stamp) <= *intake->lio_boundary)) {
     return;
   }
-  ++m_state.scan_seq;
+  ++intake->scan_seq;
 
-  m_state.last_cloud = cloud;
+  intake->last_cloud = cloud;
 
-  m_state.last_odom.r = Eigen::Quaterniond(
+  intake->last_odom.r = Eigen::Quaterniond(
                           odom_msg->pose.pose.orientation.w, odom_msg->pose.pose.orientation.x,
                           odom_msg->pose.pose.orientation.y, odom_msg->pose.pose.orientation.z)
                           .toRotationMatrix();
-  m_state.last_odom.t = V3D(
+  intake->last_odom.t = V3D(
     odom_msg->pose.pose.position.x, odom_msg->pose.pose.position.y, odom_msg->pose.pose.position.z);
-  m_state.last_message_time = cloud_msg->header.stamp;
+  intake->last_message_time = cloud_msg->header.stamp;
 
   // The health log's LIO speed (NodeConfig::health_max_lio_speed): Point-LIO's
   // own position between two consecutive pairs, over their odom stamps. Here
@@ -1239,29 +1237,29 @@ void LocalizerNode::syncCB(
   // gap over a second (the node was paused, a bag skipped) is not a speed.
   const double wall = rclcpp::Clock().now().seconds();
   const double odom_stamp = sec(odom_msg->header.stamp);
-  if (const auto & prev = m_state.prev_odom) {
+  if (const auto & prev = intake->prev_odom) {
     const double dt = odom_stamp - prev->stamp;
     if (dt > 1e-3 && dt < 1.0) {
-      m_state.lio_speeds.emplace_back(wall, (m_state.last_odom.t - prev->t).norm() / dt);
+      intake->lio_speeds.emplace_back(wall, (intake->last_odom.t - prev->t).norm() / dt);
     }
   }
-  while (!m_state.lio_speeds.empty() &&
-         wall - m_state.lio_speeds.front().first > m_config.health_window) {
-    m_state.lio_speeds.pop_front();
+  while (!intake->lio_speeds.empty() &&
+         wall - intake->lio_speeds.front().first > m_config.health_window) {
+    intake->lio_speeds.pop_front();
   }
-  m_state.prev_odom = NodeState::OdomSample{m_state.last_odom.t, odom_stamp};
-  m_state.last_pair_wall = wall;
+  intake->prev_odom = Intake::OdomSample{intake->last_odom.t, odom_stamp};
+  intake->last_pair_wall = wall;
 
-  m_state.recent_scans.push_back({cloud, m_state.last_odom});
+  intake->recent_scans.push_back({cloud, intake->last_odom});
   // Sized for the longer of its two readers: auto_localize's search window
   // and the tracking round's source window (NodeConfig::track_accum_scans).
   const size_t keep =
     static_cast<size_t>(std::max(m_global_config.accum_scans, m_config.track_accum_scans));
-  while (m_state.recent_scans.size() > keep) {
-    m_state.recent_scans.pop_front();
+  while (intake->recent_scans.size() > keep) {
+    intake->recent_scans.pop_front();
   }
-  if (!m_state.message_received) {
-    m_state.message_received = true;
+  if (!intake->message_received) {
+    intake->message_received = true;
     // Adopt the LIO's odom frame from the message rather than trusting the local_frame
     // parameter: the correction has to land on whatever frame pointlio actually broadcasts
     // (<robot_id>/pointlio_odom), and the YAML value is only a placeholder. pgo_node in
@@ -1270,27 +1268,34 @@ void LocalizerNode::syncCB(
   }
 }
 
-void LocalizerNode::sendBroadCastTF(const builtin_interfaces::msg::Time & time)
+void LocalizerNode::sendBroadCastTF(const std::optional<builtin_interfaces::msg::Time> & stamp)
 {
+  Pose3 offset;
+  builtin_interfaces::msg::Time time;
+  {
+    auto intake = m_state.intake.lock();
+    offset = intake->last_offset;
+    time = stamp ? *stamp : intake->last_message_time;
+  }
   // Exact comparisons on purpose: any change to the offset, however small, is
   // a new transform, and an unchanged one is bit-for-bit the stored matrix
   // (only an accepted round, a guess or reset_odometry rewrites it).
   const auto wall_now = std::chrono::steady_clock::now();
   const auto & sent = m_state.tf_sent;
   if (
-    m_config.tf_keepalive_sec && sent && sent->stamp == time &&
-    sent->offset.r == m_state.last_offset.r && sent->offset.t == m_state.last_offset.t &&
+    m_config.tf_keepalive_sec && sent && sent->stamp == time && sent->offset.r == offset.r &&
+    sent->offset.t == offset.t &&
     std::chrono::duration<double>(wall_now - sent->time).count() < *m_config.tf_keepalive_sec) {
     return;
   }
-  m_state.tf_sent = NodeState::SentTransform{time, m_state.last_offset, wall_now};
+  m_state.tf_sent = NodeState::SentTransform{time, offset, wall_now};
 
   geometry_msgs::msg::TransformStamped transformStamped;
   transformStamped.header.frame_id = m_config.map_frame;
   transformStamped.child_frame_id = m_config.local_frame;
   transformStamped.header.stamp = time;
-  Eigen::Quaterniond q(m_state.last_offset.r);
-  V3D t = m_state.last_offset.t;
+  Eigen::Quaterniond q(offset.r);
+  const V3D & t = offset.t;
   transformStamped.transform.translation.x = t.x();
   transformStamped.transform.translation.y = t.y();
   transformStamped.transform.translation.z = t.z();
@@ -1432,9 +1437,9 @@ void LocalizerNode::applyPlanarGuess(
   M3D guess_r = Eigen::AngleAxisd(yaw, V3D::UnitZ()).toRotationMatrix();
   V3D guess_t(x, y, 0.0);
   {
-    std::lock_guard<std::mutex> lock(m_state.message_mutex);
-    if (m_state.message_received) {
-      const Pose3 cur = m_state.last_offset * m_state.last_odom;
+    auto intake = m_state.intake.lock();
+    if (intake->message_received) {
+      const Pose3 cur = intake->last_offset * intake->last_odom;
       // Keep the gravity tilt of the current pose and only turn the heading to the requested yaw.
       guess_r = cur.withHeading(yaw).r;
       guess_t.z() = cur.t.z();
@@ -1466,8 +1471,8 @@ bool LocalizerNode::globalSearch(
   }
   std::vector<ScanRecord> scans;
   {
-    std::lock_guard<std::mutex> lock(m_state.message_mutex);
-    scans.assign(m_state.recent_scans.begin(), m_state.recent_scans.end());
+    auto intake = m_state.intake.lock();
+    scans.assign(intake->recent_scans.begin(), intake->recent_scans.end());
   }
   if (scans.empty()) {
     error = "no scan received yet on " + m_config.cloud_topic;
@@ -1514,8 +1519,8 @@ bool LocalizerNode::globalSearch(
   // search took seconds and the robot may have moved since the reference
   // scan.
   const Pose3 offset = offsetFor(out.map_body, ref.odom);
-  std::lock_guard<std::mutex> lock(m_state.message_mutex);
-  out.guess = (offset * m_state.last_odom).toM4F();
+  auto intake = m_state.intake.lock();
+  out.guess = (offset * intake->last_odom).toM4F();
   return true;
 }
 
@@ -1557,8 +1562,8 @@ Convergence LocalizerNode::handOverAndAwait(const M4F & guess, double timeout_se
 
 Pose3 LocalizerNode::currentMapPose()
 {
-  std::lock_guard<std::mutex> lock(m_state.message_mutex);
-  return m_state.last_offset * m_state.last_odom;
+  auto intake = m_state.intake.lock();
+  return intake->last_offset * intake->last_odom;
 }
 
 void LocalizerNode::autoLocCB(
@@ -1719,18 +1724,15 @@ void LocalizerNode::resetOdomCB(
     NodeState & state;
     ~Resume()
     {
-      {
-        std::lock_guard<std::mutex> lock(state.message_mutex);
-        state.intake_paused = false;
-      }
+      state.intake.lock()->intake_paused = false;
       state.lio_resetting.store(false);
     }
   } resume{m_state};
   m_state.lio_resetting.store(true);
   {
-    std::lock_guard<std::mutex> lock(m_state.message_mutex);
-    m_state.intake_paused = true;
-    ++m_state.reset_epoch;
+    auto intake = m_state.intake.lock();
+    intake->intake_paused = true;
+    ++intake->reset_epoch;
   }
 
   if (!m_lio_reset_cli->wait_for_service(std::chrono::seconds(2))) {
@@ -1760,26 +1762,26 @@ void LocalizerNode::resetOdomCB(
   // ---- 3. Gate on the boundary, reopen intake, wait for the new run. ----
   uint64_t seq_at_reset = 0;
   {
-    std::lock_guard<std::mutex> lock(m_state.message_mutex);
-    m_state.lio_boundary = lio_response->last_odom_time;
+    auto intake = m_state.intake.lock();
+    intake->lio_boundary = lio_response->last_odom_time;
     // Posed by the old (diverged) odometry: a global search over them would
     // accumulate garbage, which is why auto_localize alone cannot recover
     // from a diverged Point-LIO.
-    m_state.recent_scans.clear();
+    intake->recent_scans.clear();
     // The new run starts at Point-LIO's origin: the first pair after the
     // boundary must not read the jump there as a speed, and the old run's
     // speeds -- the divergence this reset is for -- no longer describe it.
-    m_state.prev_odom.reset();
-    m_state.lio_speeds.clear();
-    m_state.intake_paused = false;
-    seq_at_reset = m_state.scan_seq;
+    intake->prev_odom.reset();
+    intake->lio_speeds.clear();
+    intake->intake_paused = false;
+    seq_at_reset = intake->scan_seq;
   }
   const auto odom_deadline = Clock::now() + seconds(m_config.wait_lio_timeout_sec);
   bool new_run = false;
   while (rclcpp::ok() && Clock::now() < odom_deadline) {
     {
-      std::lock_guard<std::mutex> lock(m_state.message_mutex);
-      if (m_state.scan_seq > seq_at_reset) {
+      auto intake = m_state.intake.lock();
+      if (intake->scan_seq > seq_at_reset) {
         new_run = true;
         break;
       }
@@ -1806,10 +1808,10 @@ void LocalizerNode::resetOdomCB(
   // the tilted mount.
   M4F guess = M4F::Identity();
   {
-    std::lock_guard<std::mutex> lock(m_state.message_mutex);
-    const Pose3 & odom = m_state.last_odom;
+    auto intake = m_state.intake.lock();
+    const Pose3 & odom = intake->last_odom;
     const Pose3 seed{odom.withHeading(seed_yaw).r, V3D(seed_x, seed_y, seed_z)};
-    m_state.last_offset = offsetFor(seed, odom);
+    intake->last_offset = offsetFor(seed, odom);
     guess = seed.toM4F();
     if (!skip_seed) report(seed);
   }
@@ -1859,8 +1861,8 @@ void LocalizerNode::resetOdomCB(
     size_t window = 0;
     while (rclcpp::ok() && Clock::now() < odom_deadline) {
       {
-        std::lock_guard<std::mutex> lock(m_state.message_mutex);
-        window = m_state.recent_scans.size();
+        auto intake = m_state.intake.lock();
+        window = intake->recent_scans.size();
       }
       if (window >= static_cast<size_t>(m_global_config.accum_scans)) break;
       std::this_thread::sleep_for(50ms);
