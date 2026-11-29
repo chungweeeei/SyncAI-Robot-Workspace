@@ -73,9 +73,12 @@ Out of tree, each on its repo's `feature/m20`:
 - **`syncai_mapping`** (2026-11-24): `map_clean_lidar_height` 0.60 (measured),
   `map_clean_min_range` 0.5 (the G23's, a first guess; same standing check as
   Point-LIO's `lidar_min_range`).
-- **`syncai_robot_state`** (2026-11-24): its input topics and `lidar_frame:
-  lidar_link` (0.0435 m under the IMU that Point-LIO's body is, so the height
-  it reports is that much off; `imu` is the exact link).
+- **`syncai_robot_state`** (2026-11-24, on its `dev` since 2026-11-29): its
+  input topics (`motor_states_topic` and `mode_topic` empty: nothing on the M20
+  publishes either in a type it reads) and `lidar_frame: imu`, the link
+  `syncai_lio_bridge` closes on too. Not checked on the robot: through
+  `lidar_link`, as it was until 2026-11-29, the height it reports read
+  0.0435 m high.
 
 ## Before the first run
 

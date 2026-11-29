@@ -142,11 +142,11 @@ these launches do:
   lidar height is 0.60 m, measured on robot01 (the floor 0.55–0.58 m below the
   vendor's merged cloud, the IMU 0.0435 m above it): the value the M20's nav
   params must carry as their `lidar_height` when they are written.
-- `syncai_robot_state` (2026-11-24, branch `feature/m20` of SyncAI-Robot-State):
-  its six input topics (an empty one is not subscribed — the M20's `mode`) and
-  `lidar_frame` (G23 `lidar_top_imu`, M20 `lidar_link`). On the M20 only
-  `wifi_status` and `safety_locked` have a publisher today; battery, joint and
-  gait state are the vendor's drdds types, which it does not read.
+- `syncai_robot_state` (2026-11-24): its six input topics (an empty one is
+  not subscribed — the M20's `motor_states` and `mode`, the vendor's joint and
+  gait state being drdds types it does not read) and `lidar_frame`, the URDF
+  link of the IMU Point-LIO's body frame is, which closes the chain its height
+  is read through (G23 `lidar_top_imu`, M20 `imu`, as `syncai_lio_bridge`'s).
 - `syncai_lio_bridge` (2026-11-25, branch `feature/m20` of SyncAI-LIO-Bridge):
   `lidar_frame`, the URDF link of the IMU Point-LIO's body frame is (G23
   `lidar_top_imu`, M20 `imu`), and `imu_topic`, where its gyro is read for the
