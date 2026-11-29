@@ -26,20 +26,6 @@ double yawDiff(double a, double b) { return std::remainder(a - b, 2.0 * M_PI); }
 
 double yawOf(const M4F & T) { return std::atan2(T(1, 0), T(0, 0)); }
 
-CloudType::Ptr voxelize(const CloudType::Ptr & cloud, double res)
-{
-  CloudType::Ptr out(new CloudType);
-  if (res <= 0) {
-    pcl::copyPointCloud(*cloud, *out);
-    return out;
-  }
-  pcl::VoxelGrid<PointType> filter;
-  filter.setLeafSize(res, res, res);
-  filter.setInputCloud(cloud);
-  filter.filter(*out);
-  return out;
-}
-
 struct Candidate
 {
   V3D position;
@@ -110,26 +96,15 @@ std::vector<V3D> toPoints(const CloudType & cloud, size_t max_points)
 GlobalLocalizer::GlobalLocalizer(const GlobalLocConfig & config, const ICPConfig & icp_config)
 : m_config(config), m_icp_config(icp_config)
 {
-  // Same backend settings as ICPLocalizer's stages (thread count before the
-  // first setInputTarget, for the same KdTreeBuilderOMP reason), except the
-  // rough correspondence radius and the iteration budget -- see
-  // GlobalLocConfig::rough_max_corr_dist.
-  for (auto * icp : {&m_rough_icp, &m_refine_icp}) {
-    icp->setNumThreads(m_icp_config.num_threads);
-    icp->setCorrespondenceRandomness(m_icp_config.num_neighbors);
-    icp->setMaximumIterations(m_config.max_iteration);
-  }
-  m_rough_icp.setRegistrationType(m_icp_config.rough_registration_type);
-  m_rough_icp.setVoxelResolution(m_icp_config.rough_voxel_resolution);
-  m_rough_icp.setMaxCorrespondenceDistance(m_config.rough_max_corr_dist);
-  m_rough_icp.setRotationEpsilon(m_icp_config.rough_rotation_eps);
-  m_rough_icp.setTransformationEpsilon(m_icp_config.rough_translation_eps);
-
-  m_refine_icp.setRegistrationType(m_icp_config.refine_registration_type);
-  m_refine_icp.setVoxelResolution(m_icp_config.refine_voxel_resolution);
-  m_refine_icp.setMaxCorrespondenceDistance(m_icp_config.refine_max_corr_dist);
-  m_refine_icp.setRotationEpsilon(m_icp_config.refine_rotation_eps);
-  m_refine_icp.setTransformationEpsilon(m_icp_config.refine_translation_eps);
+  // ICPLocalizer's stages, except the rough correspondence radius and both
+  // stages' iteration budget -- see GlobalLocConfig::rough_max_corr_dist.
+  StageConfig rough = m_icp_config.rough;
+  rough.max_corr_dist = m_config.rough_max_corr_dist;
+  rough.max_iteration = m_config.max_iteration;
+  StageConfig refine = m_icp_config.refine;
+  refine.max_iteration = m_config.max_iteration;
+  configureStage(m_rough_icp, rough, m_icp_config);
+  configureStage(m_refine_icp, refine, m_icp_config);
 }
 
 bool GlobalLocalizer::loadCandidatePositions(
@@ -211,8 +186,8 @@ GlobalLocResult GlobalLocalizer::search(
   setTargets(rough_map, refine_map);
   if (expired()) return timeout("while building the map targets");
 
-  const CloudType::Ptr rough_scan = voxelize(scan, m_icp_config.rough_scan_resolution);
-  const CloudType::Ptr refine_scan = voxelize(scan, m_icp_config.refine_scan_resolution);
+  const CloudType::Ptr rough_scan = voxelize(scan, m_icp_config.rough.scan_resolution);
+  const CloudType::Ptr refine_scan = voxelize(scan, m_icp_config.refine.scan_resolution);
   const std::vector<V3D> coarse_pts = toPoints(
     *voxelize(scan, m_config.coarse_scan_resolution),
     static_cast<size_t>(std::max(0, m_config.coarse_max_points)));
@@ -339,7 +314,7 @@ GlobalLocResult GlobalLocalizer::search(
     best.fitness, runner_up ? std::to_string(runner_up->inlier_ratio).c_str() : "none");
   const std::string summary = buf;
 
-  if (best.fitness > m_icp_config.refine_score_thresh) {
+  if (best.fitness > m_icp_config.refine.score_thresh) {
     result.message = "rejected, fitness above refine_score_thresh: " + summary;
   } else if (best.inlier_ratio < m_config.min_inlier_ratio) {
     result.message = "rejected, inlier ratio below auto_loc.min_inlier_ratio: " + summary;

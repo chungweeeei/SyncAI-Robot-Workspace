@@ -135,8 +135,8 @@ private:
 
   GlobalLocConfig m_config;
   ICPConfig m_icp_config;
-  small_gicp::RegistrationPCL<PointType, PointType> m_rough_icp;
-  small_gicp::RegistrationPCL<PointType, PointType> m_refine_icp;
+  StageRegistration m_rough_icp;
+  StageRegistration m_refine_icp;
   CloudType::Ptr m_rough_map;
   CloudType::Ptr m_refine_map;
   std::shared_ptr<Tree> m_rough_tree;

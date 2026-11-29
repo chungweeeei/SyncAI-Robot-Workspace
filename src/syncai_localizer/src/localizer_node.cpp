@@ -364,43 +364,43 @@ void LocalizerNode::loadParameters()
   m_localizer_config.num_neighbors =
     declare_parameter<int>("num_neighbors", m_localizer_config.num_neighbors);
 
-  m_localizer_config.rough_scan_resolution =
-    declare_parameter<double>("rough_scan_resolution", m_localizer_config.rough_scan_resolution);
-  m_localizer_config.rough_map_resolution =
-    declare_parameter<double>("rough_map_resolution", m_localizer_config.rough_map_resolution);
-  m_localizer_config.rough_max_iteration =
-    declare_parameter<int>("rough_max_iteration", m_localizer_config.rough_max_iteration);
-  m_localizer_config.rough_score_thresh =
-    declare_parameter<double>("rough_score_thresh", m_localizer_config.rough_score_thresh);
-  m_localizer_config.rough_rotation_eps =
-    declare_parameter<double>("rough_rotation_eps", m_localizer_config.rough_rotation_eps);
-  m_localizer_config.rough_translation_eps =
-    declare_parameter<double>("rough_translation_eps", m_localizer_config.rough_translation_eps);
-  m_localizer_config.rough_max_corr_dist =
-    declare_parameter<double>("rough_max_corr_dist", m_localizer_config.rough_max_corr_dist);
-  m_localizer_config.rough_registration_type = declare_parameter<std::string>(
-    "rough_registration_type", m_localizer_config.rough_registration_type);
-  m_localizer_config.rough_voxel_resolution =
-    declare_parameter<double>("rough_voxel_resolution", m_localizer_config.rough_voxel_resolution);
+  m_localizer_config.rough.scan_resolution =
+    declare_parameter<double>("rough_scan_resolution", m_localizer_config.rough.scan_resolution);
+  m_localizer_config.rough.map_resolution =
+    declare_parameter<double>("rough_map_resolution", m_localizer_config.rough.map_resolution);
+  m_localizer_config.rough.max_iteration =
+    declare_parameter<int>("rough_max_iteration", m_localizer_config.rough.max_iteration);
+  m_localizer_config.rough.score_thresh =
+    declare_parameter<double>("rough_score_thresh", m_localizer_config.rough.score_thresh);
+  m_localizer_config.rough.rotation_eps =
+    declare_parameter<double>("rough_rotation_eps", m_localizer_config.rough.rotation_eps);
+  m_localizer_config.rough.translation_eps =
+    declare_parameter<double>("rough_translation_eps", m_localizer_config.rough.translation_eps);
+  m_localizer_config.rough.max_corr_dist =
+    declare_parameter<double>("rough_max_corr_dist", m_localizer_config.rough.max_corr_dist);
+  m_localizer_config.rough.registration_type = declare_parameter<std::string>(
+    "rough_registration_type", m_localizer_config.rough.registration_type);
+  m_localizer_config.rough.voxel_resolution =
+    declare_parameter<double>("rough_voxel_resolution", m_localizer_config.rough.voxel_resolution);
 
-  m_localizer_config.refine_scan_resolution =
-    declare_parameter<double>("refine_scan_resolution", m_localizer_config.refine_scan_resolution);
-  m_localizer_config.refine_map_resolution =
-    declare_parameter<double>("refine_map_resolution", m_localizer_config.refine_map_resolution);
-  m_localizer_config.refine_max_iteration =
-    declare_parameter<int>("refine_max_iteration", m_localizer_config.refine_max_iteration);
-  m_localizer_config.refine_score_thresh =
-    declare_parameter<double>("refine_score_thresh", m_localizer_config.refine_score_thresh);
-  m_localizer_config.refine_rotation_eps =
-    declare_parameter<double>("refine_rotation_eps", m_localizer_config.refine_rotation_eps);
-  m_localizer_config.refine_translation_eps =
-    declare_parameter<double>("refine_translation_eps", m_localizer_config.refine_translation_eps);
-  m_localizer_config.refine_max_corr_dist =
-    declare_parameter<double>("refine_max_corr_dist", m_localizer_config.refine_max_corr_dist);
-  m_localizer_config.refine_registration_type = declare_parameter<std::string>(
-    "refine_registration_type", m_localizer_config.refine_registration_type);
-  m_localizer_config.refine_voxel_resolution = declare_parameter<double>(
-    "refine_voxel_resolution", m_localizer_config.refine_voxel_resolution);
+  m_localizer_config.refine.scan_resolution =
+    declare_parameter<double>("refine_scan_resolution", m_localizer_config.refine.scan_resolution);
+  m_localizer_config.refine.map_resolution =
+    declare_parameter<double>("refine_map_resolution", m_localizer_config.refine.map_resolution);
+  m_localizer_config.refine.max_iteration =
+    declare_parameter<int>("refine_max_iteration", m_localizer_config.refine.max_iteration);
+  m_localizer_config.refine.score_thresh =
+    declare_parameter<double>("refine_score_thresh", m_localizer_config.refine.score_thresh);
+  m_localizer_config.refine.rotation_eps =
+    declare_parameter<double>("refine_rotation_eps", m_localizer_config.refine.rotation_eps);
+  m_localizer_config.refine.translation_eps =
+    declare_parameter<double>("refine_translation_eps", m_localizer_config.refine.translation_eps);
+  m_localizer_config.refine.max_corr_dist =
+    declare_parameter<double>("refine_max_corr_dist", m_localizer_config.refine.max_corr_dist);
+  m_localizer_config.refine.registration_type = declare_parameter<std::string>(
+    "refine_registration_type", m_localizer_config.refine.registration_type);
+  m_localizer_config.refine.voxel_resolution = declare_parameter<double>(
+    "refine_voxel_resolution", m_localizer_config.refine.voxel_resolution);
 
   // auto_localize's global search; see GlobalLocConfig for what each one does.
   m_global_config.accum_scans =

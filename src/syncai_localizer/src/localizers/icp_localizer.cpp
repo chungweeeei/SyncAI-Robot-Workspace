@@ -52,41 +52,45 @@ double msSince(const std::chrono::steady_clock::time_point & t0)
 }
 }  // namespace
 
+void configureStage(StageRegistration & icp, const StageConfig & stage, const ICPConfig & common)
+{
+  icp.setNumThreads(common.num_threads);
+  icp.setCorrespondenceRandomness(common.num_neighbors);
+  icp.setRegistrationType(stage.registration_type);
+  icp.setVoxelResolution(stage.voxel_resolution);
+  icp.setMaxCorrespondenceDistance(stage.max_corr_dist);
+  // setRotationEpsilon is small_gicp's own; setTransformationEpsilon is pcl::Registration's,
+  // which RegistrationPCL reads as the translation step in metres (not the squared value PCL's
+  // own ICP documents). Both feed the converged() that align() gates on.
+  icp.setRotationEpsilon(stage.rotation_eps);
+  icp.setTransformationEpsilon(stage.translation_eps);
+  icp.setMaximumIterations(stage.max_iteration);
+}
+
+CloudType::Ptr voxelize(const CloudType::Ptr & cloud, double resolution)
+{
+  CloudType::Ptr out(new CloudType);
+  if (resolution <= 0) {
+    pcl::copyPointCloud(*cloud, *out);
+    return out;
+  }
+  // A filter of its own per call: loadMap runs on the services' thread while setInput runs on
+  // the timer's.
+  pcl::VoxelGrid<PointType> filter;
+  filter.setLeafSize(resolution, resolution, resolution);
+  filter.setInputCloud(cloud);
+  filter.filter(*out);
+  return out;
+}
+
 ICPLocalizer::ICPLocalizer(const ICPConfig & config) : m_config(config)
 {
   m_refine_inp.reset(new CloudType);
   m_refine_tgt.reset(new CloudType);
   m_rough_inp.reset(new CloudType);
   m_rough_tgt.reset(new CloudType);
-
-  // setNumThreads() must be set before the first setInputTarget() (loadMap): RegistrationPCL
-  // builds its KdTreeBuilderOMP at setInputTarget time with the num_threads_ current then, and
-  // changing it afterwards does not rebuild that tree.
-  m_rough_icp.setNumThreads(m_config.num_threads);
-  m_refine_icp.setNumThreads(m_config.num_threads);
-  m_rough_icp.setCorrespondenceRandomness(m_config.num_neighbors);
-  m_refine_icp.setCorrespondenceRandomness(m_config.num_neighbors);
-  m_rough_icp.setRegistrationType(m_config.rough_registration_type);
-  m_refine_icp.setRegistrationType(m_config.refine_registration_type);
-  m_rough_icp.setVoxelResolution(m_config.rough_voxel_resolution);
-  m_refine_icp.setVoxelResolution(m_config.refine_voxel_resolution);
-
-  // Without this, RegistrationPCL's default is 1000 m, i.e. effectively no upper bound: when the
-  // guess is far off, every scan point gets forced onto some map point, and the distant wrong
-  // pairs take part in the optimisation, risking convergence to a wrong pose. rough gets a larger
-  // convergence range to absorb the error of a hand-entered relocalize guess; refine tightens it
-  // for the fine registration.
-  m_rough_icp.setMaxCorrespondenceDistance(m_config.rough_max_corr_dist);
-  m_refine_icp.setMaxCorrespondenceDistance(m_config.refine_max_corr_dist);
-
-  // Convergence tolerances. setRotationEpsilon is small_gicp's own; setTransformationEpsilon is
-  // pcl::Registration's, which RegistrationPCL reads as the translation step in metres (not the
-  // squared value PCL's own ICP documents). Both feed TerminationCriteria, whose converged() is
-  // what hasConverged() reports — and align() below gates on it.
-  m_rough_icp.setRotationEpsilon(m_config.rough_rotation_eps);
-  m_rough_icp.setTransformationEpsilon(m_config.rough_translation_eps);
-  m_refine_icp.setRotationEpsilon(m_config.refine_rotation_eps);
-  m_refine_icp.setTransformationEpsilon(m_config.refine_translation_eps);
+  configureStage(m_rough_icp, m_config.rough, m_config);
+  configureStage(m_refine_icp, m_config.refine, m_config);
 }
 
 bool ICPLocalizer::loadMap(const std::string & path)
@@ -99,31 +103,11 @@ bool ICPLocalizer::loadMap(const std::string & path)
   CloudType::Ptr cloud(new CloudType);
   reader.read(path, *cloud);
 
-  // The slow part (file IO + downsampling) works on local clouds with a
-  // local filter, so align() keeps running on the previous map meanwhile;
-  // only the pointer swap at the end takes the lock. m_voxel_filter is not
-  // used here because setInput() may be using it on the timer thread.
-  CloudType::Ptr refine_tgt(new CloudType);
-  CloudType::Ptr rough_tgt(new CloudType);
-  pcl::VoxelGrid<PointType> voxel_filter;
-  if (m_config.refine_map_resolution > 0) {
-    voxel_filter.setLeafSize(
-      m_config.refine_map_resolution, m_config.refine_map_resolution,
-      m_config.refine_map_resolution);
-    voxel_filter.setInputCloud(cloud);
-    voxel_filter.filter(*refine_tgt);
-  } else {
-    pcl::copyPointCloud(*cloud, *refine_tgt);
-  }
-
-  if (m_config.rough_map_resolution > 0) {
-    voxel_filter.setLeafSize(
-      m_config.rough_map_resolution, m_config.rough_map_resolution, m_config.rough_map_resolution);
-    voxel_filter.setInputCloud(cloud);
-    voxel_filter.filter(*rough_tgt);
-  } else {
-    pcl::copyPointCloud(*cloud, *rough_tgt);
-  }
+  // The slow part (file IO + downsampling) works on local clouds, so align()
+  // keeps running on the previous map meanwhile; only the pointer swap at the
+  // end takes the lock.
+  CloudType::Ptr refine_tgt = voxelize(cloud, m_config.refine.map_resolution);
+  CloudType::Ptr rough_tgt = voxelize(cloud, m_config.rough.map_resolution);
 
   if (refine_tgt->empty() || rough_tgt->empty()) {
     std::cerr << "Map file is empty: " << path << std::endl;
@@ -154,28 +138,8 @@ void ICPLocalizer::setInput(const CloudType::Ptr & cloud)
   // the size differs), so GICP would register the new scan with the old scan's covariances.
   // pcl::IterativeClosestPoint has no such early return, which is why the original
   // buffer-reusing code was safe under it.
-  m_refine_inp.reset(new CloudType);
-  m_rough_inp.reset(new CloudType);
-
-  if (m_config.refine_scan_resolution > 0) {
-    m_voxel_filter.setLeafSize(
-      m_config.refine_scan_resolution, m_config.refine_scan_resolution,
-      m_config.refine_scan_resolution);
-    m_voxel_filter.setInputCloud(cloud);
-    m_voxel_filter.filter(*m_refine_inp);
-  } else {
-    pcl::copyPointCloud(*cloud, *m_refine_inp);
-  }
-
-  if (m_config.rough_scan_resolution > 0) {
-    m_voxel_filter.setLeafSize(
-      m_config.rough_scan_resolution, m_config.rough_scan_resolution,
-      m_config.rough_scan_resolution);
-    m_voxel_filter.setInputCloud(cloud);
-    m_voxel_filter.filter(*m_rough_inp);
-  } else {
-    pcl::copyPointCloud(*cloud, *m_rough_inp);
-  }
+  m_refine_inp = voxelize(cloud, m_config.refine.scan_resolution);
+  m_rough_inp = voxelize(cloud, m_config.rough.scan_resolution);
 }
 
 bool ICPLocalizer::align(M4F & guess, AlignInfo & info)
@@ -195,24 +159,22 @@ bool ICPLocalizer::align(M4F & guess, AlignInfo & info)
 
   logPose("guess ", guess);
 
-  m_rough_icp.setMaximumIterations(m_config.rough_max_iteration);
   m_rough_icp.setInputSource(m_rough_inp);
   m_rough_icp.align(*aligned_cloud, guess);
   double rough_score = m_rough_icp.getFitnessScore();
   // Both stages log before the threshold check: after the switch to GICP, hasConverged() went from
   // "almost always true" to something that really does block (see the note on
-  // ICPConfig::refine_max_iteration), so when localization is stuck it must be obvious at a glance
+  // StageConfig::max_iteration), so when localization is stuck it must be obvious at a glance
   // whether converged failed or the score did.
   const small_gicp::RegistrationResult & rough = m_rough_icp.getRegistrationResult();
   logResult("rough ", rough, rough_score);
   info.fitness_rough = rough_score;
   info.iters_rough = rough.iterations;
   info.converged_rough = rough.converged;
-  if (!m_rough_icp.hasConverged() || rough_score > m_config.rough_score_thresh) {
+  if (!m_rough_icp.hasConverged() || rough_score > m_config.rough.score_thresh) {
     info.elapsed_ms = msSince(t0);
     return false;
   }
-  m_refine_icp.setMaximumIterations(m_config.refine_max_iteration);
   m_refine_icp.setInputSource(m_refine_inp);
   m_refine_icp.align(*aligned_cloud, m_rough_icp.getFinalTransformation());
   double refine_score = m_refine_icp.getFitnessScore();
@@ -225,7 +187,7 @@ bool ICPLocalizer::align(M4F & guess, AlignInfo & info)
   info.num_inliers = refine.num_inliers;
   info.error = refine.error;
   info.H = refine.H;
-  if (!m_refine_icp.hasConverged() || refine_score > m_config.refine_score_thresh) return false;
+  if (!m_refine_icp.hasConverged() || refine_score > m_config.refine.score_thresh) return false;
   guess = m_refine_icp.getFinalTransformation();
 
   return true;
