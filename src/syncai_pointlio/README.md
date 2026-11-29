@@ -531,7 +531,10 @@ sensors. `g23.yaml` holds the Livox MID360's (the values in the table, which
 were the factory file's until then); `m20.yaml` the Lynx M20's vendor lidars
 (`PointCloud2` with an IMU in m/s², the extrinsic from DEEP Robotics'
 MJCF `imu_site`, `satu_acc` 150 above the 80 m/s² seen over stairs, `r_il` fitted from the
-gyro against the cloud's rotation, the rest first guesses, marked). Every model's file must set all
+gyro against the cloud's rotation, the rest first guesses, marked;
+`docs/m20-pointlio-calibration-2026-11.md` has the bags, the fit and the replays behind those and
+behind its `lidar_filter_num` / `dense_filter_num`, which were comment in `m20.yaml` until
+2026-11-29). Every model's file must set all
 seven: with none in the factory file, a key left out runs on the C++ default.
 `config/models/model_keys.yaml` lists them (`model_keys`) and its test checks.
 A model file may also override a shared key (the M20's `lidar_filter_num` 5 on

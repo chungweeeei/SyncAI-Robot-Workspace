@@ -784,9 +784,15 @@ something to verify or edit here.
   `docker-compose.prod.yml` that is not in the tree, and its `.env.example`
   says `ROS_DOMAIN_ID=0` while the stack pins domain 1). `skills-lock.json` is
   Claude Code tooling metadata, not stack config.
-- `docs/` holds operating procedures: `lidar-camera-calibration.md` and
-  `localizer-offline-replay.md`. Plans that pass through it are deleted once
-  done; git history has the old ones (and the former `doc/` design proposals).
+- `docs/` holds operating procedures (`lidar-camera-calibration.md`,
+  `localizer-offline-replay.md`, `octomap-repair.md`) and dated records that
+  are written once and not kept up to date: an incident
+  (`pointlio-divergence-2026-11-09.md`) or how a set of values was measured
+  (`m20-pointlio-calibration-2026-11.md`, the M20's Point-LIO extrinsic,
+  saturation and decimation). A params file says what a value is and what
+  changes with it; the bags and replays behind it go in such a record, not
+  in the YAML. Plans that pass through `docs/` are deleted once done; git
+  history has the old ones (and the former `doc/` design proposals).
 
 ## Tests
 
