@@ -18,8 +18,6 @@
 # pointlio_node declares, so `ros2 param get/set/dump` and launch-level
 # overrides all work. The `/**/pointlio_node:` wildcard key makes the file
 # namespace-independent — the launch runs the node at /<robot_id>/pointlio.
-# (Ported unchanged from SyncAI-Fast-LIO2's pointlio/config/pointlio.yaml in
-# 2026-09; tuning notes below predate the move.)
 #
 # Two more things are not here, on purpose:
 #   * the Livox input topics, /<robot_id>/livox/{lidar,imu} -- they carry the

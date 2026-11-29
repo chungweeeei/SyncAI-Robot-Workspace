@@ -14,7 +14,6 @@
 // only rename is the service *type*, which moved from that repo's `interface`
 // package to syncai_common when server and client stopped sharing a repo.
 
-#include <geometry_msgs/msg/pose_stamped.hpp>
 #include <geometry_msgs/msg/transform_stamped.hpp>
 #include <livox_ros_driver2/msg/custom_msg.hpp>
 #include <nav_msgs/msg/odometry.hpp>
@@ -41,27 +40,25 @@
 namespace syncai_pointlio
 {
 
-// Input topics are NOT parameters: the node subscribes to the relative names
-// "lidar" and "imu" and the launch file remaps them onto the driver's
-// /<robot_id>/livox/{lidar,imu} (a relative name alone cannot reach them —
-// the node runs in the /<robot_id>/pointlio namespace, so "lidar" would resolve
-// to /<robot_id>/pointlio/lidar). Remapping is the ROS-native knob for this and
-// keeps `ros2 node info` honest about where the data comes from.
 struct NodeConfig
 {
   std::string body_frame = "body";
   std::string world_frame = "lidar";
   bool print_time_cost = false;
+  // The lidar's message type, and with it the input mode:
+  //   0: livox_ros_driver2 CustomMsg (the G23's MID360), per-point time in the
+  //      message;
+  //   1: sensor_msgs/PointCloud2 -- with lidar_time_field (the M20's merged
+  //      cloud) a point stream cut into scans by time, without it (a simulated
+  //      scan) a message taken whole at its header stamp.
   int lidar_type = 0;
-  // 0: livox_ros_driver2 CustomMsg, 1: sensor_msgs/PointCloud2 (e.g. Isaac Sim)
-  //
-  // The input topics (2026-11-24). Relative by default, so pointlio.launch.py's
-  // remappings of "lidar" / "imu" onto /<robot_id>/livox/{lidar,imu} still
-  // apply -- the G23's, whose names carry the robot_id and so cannot be written
-  // in a params file. A robot whose sensors are someone else's sets absolute
-  // names in its params/models/<robot_model>.yaml (the M20: the vendor's
-  // /LIDAR/POINTS_UDP and /IMU, published with no namespace), which a remapping
-  // of "lidar" / "imu" does not touch.
+  // The input topics, parameters since 2026-11-24 (remappings of "lidar" /
+  // "imu" until then). The relative defaults are for running the node bare
+  // only: pointlio.launch.py sets the Livox's /<robot_id>/livox/{lidar,imu},
+  // which carry the robot_id and so cannot be written in a params file, and a
+  // robot whose sensors are someone else's sets absolute names in its
+  // params/models/<robot_model>.yaml (the M20: the vendor's /LIDAR/POINTS_UDP
+  // and /IMU, published with no namespace).
   std::string lidar_topic = "lidar";
   std::string imu_topic = "imu";
   // Per-point time of a PointCloud2 lidar (lidar_type 1), 2026-11-25. Empty
@@ -104,10 +101,11 @@ struct NodeConfig
   // Decimation of the extra body_cloud_dense output, for mapping only (pgo).
   // The filter and body_cloud keep lidar_filter_num; this one is taken from
   // the same scan in the same pass, so it costs nothing while nobody
-  // subscribes. 2 is the floor: at 1 a MID360 scan is ~20k points, ~320 KB as
-  // x/y/z/intensity, over CycloneDDS's default 208 KB receive buffer on lo
-  // (see CLAUDE.md, "The live merge is a file"). <= 0 or >= lidar_filter_num:
-  // body_cloud_dense carries body_cloud's points.
+  // subscribes. On the G23 2 is the floor: at 1 a MID360 scan is ~20k points,
+  // ~320 KB as x/y/z/intensity, over CycloneDDS's default 208 KB receive
+  // buffer on lo (see CLAUDE.md, "The live merge is a file"). The M20 runs 1:
+  // its relay has already kept one point in four, and it is on Fast DDS.
+  // <= 0 or >= lidar_filter_num: body_cloud_dense carries body_cloud's points.
   int dense_filter_num = 2;
   // The scan backlog guard (2026-10-28). timerCB takes one scan per 20 ms
   // tick and lidar_buffer has no bound, so once a scan costs more than the

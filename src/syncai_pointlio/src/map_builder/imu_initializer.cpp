@@ -3,7 +3,6 @@
 IMUInitializer::IMUInitializer(Config & config, std::shared_ptr<PointEKF> kf)
 : m_config(config), m_kf(kf)
 {
-  m_imu_cache.clear();
 }
 
 bool IMUInitializer::initialize(SyncPackage & package)
@@ -26,7 +25,7 @@ bool IMUInitializer::initialize(SyncPackage & package)
   gyro_mean /= static_cast<double>(m_imu_cache.size());
 
   // Set the extrinsic, i.e. the rigid-body transform between the IMU and the LiDAR
-  m_kf->x().r_il = m_config.r_il;  // lidar -> IMU rotation (r_il is i <- l, see pointlio.yaml)
+  m_kf->x().r_il = m_config.r_il;  // lidar -> IMU rotation (r_il is i <- l, see params/models/)
   m_kf->x().t_il = m_config.t_il;  // lidar -> IMU translation
   m_kf->x().bg = gyro_mean;
   if (m_config.gravity_align) {

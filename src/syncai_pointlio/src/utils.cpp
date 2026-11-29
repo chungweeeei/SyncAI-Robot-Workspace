@@ -2,7 +2,9 @@
 
 #include <sensor_msgs/point_cloud2_iterator.hpp>
 
+#include <cmath>
 #include <cstring>
+#include <memory>
 #include <numeric>
 
 pcl::PointCloud<pcl::PointXYZINormal>::Ptr Utils::pc2ToPCL(

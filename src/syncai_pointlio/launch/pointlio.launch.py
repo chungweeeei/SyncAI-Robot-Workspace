@@ -147,13 +147,14 @@ def model_params(path: str, model: str):
     """Return the robot model's params file for this launch, or None when it
     holds no key.
 
-    Loaded after the factory params: what this *model* of robot changes from
-    them (body size, gait limits, sensor mount). Nothing here is skipped: a
-    missing or unreadable file fails the launch. Falling back to the factory
-    values would start another robot on the G23's footprint and gait floors
-    and look healthy doing it, so a model that changes nothing here says so
-    with a file that holds no key (each package's params/models/g23.yaml) -- and
-    that file is not handed to rcl, which is never given an empty block.
+    Loaded after the factory params: this *model* of robot's sensors (the
+    lidar's message type, the IMU's units and range, the IMU <- lidar
+    extrinsic), which the factory file does not hold at all. Nothing here is
+    skipped: a missing or unreadable file fails the launch. Without it the
+    node would run on the C++ defaults -- an M20 with the Livox's
+    imu_acc_scale reads gravity as ~98 m/s^2 -- and look healthy until it
+    moved. A file that holds no key is not handed to rcl, which is never given
+    an empty block.
     """
     if not os.path.isfile(path):
         raise RuntimeError(
@@ -247,10 +248,10 @@ def launch_setup(context, *args, **kwargs):
     # disagreement between rviz2 and the operator UI.
     #
     # The rename also stops body_frame from lying: Point-LIO's body frame is the
-    # lidar's built-in IMU, not base_link (and not the lidar either, which is
-    # t_il away). Its static counterpart in the robot tree is the URDF's
-    # lidar_top_imu, which is what syncai_lio_bridge's lidar->base correction
-    # should go through.
+    # IMU, not base_link (and not the lidar either, which is t_il away). Its
+    # static counterpart in the robot tree is the URDF link that IMU is (the
+    # G23's lidar_top_imu, the M20's imu), which syncai_lio_bridge's
+    # lidar_frame names per model for its body -> base_link correction.
     frame_overrides = {
         "world_frame": f"{robot_id}/pointlio_odom",
         "body_frame": f"{robot_id}/pointlio_body",

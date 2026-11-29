@@ -6,26 +6,12 @@
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #include <std_msgs/msg/header.hpp>
 
-#include <iomanip>
-#include <iostream>
 #include <string>
 #include <vector>
-
-#define RESET "\033[0m"
-#define BLACK "\033[30m"  /* Black */
-#define RED "\033[31m"    /* Red */
-#define GREEN "\033[32m"  /* Green */
-#define YELLOW "\033[33m" /* Yellow */
-#define BLUE "\033[34m"   /* Blue */
-#define PURPLE "\033[35m" /* Purple */
-#define CYAN "\033[36m"   /* Cyan */
-#define WHITE "\033[37m"  /* White */
 
 class Utils
 {
 public:
-  // static pcl::PointCloud<pcl::PointXYZ>::Ptr convertToPCL(const sensor_msgs::msg::PointCloud2 &msg);
-  // static sensor_msgs::msg::PointCloud2 convertToROS(const pcl::PointCloud<pcl::PointXYZ>::Ptr &cloud);
   static double getSec(std_msgs::msg::Header & header);
   // filter_num decimates by raw point index (the cloud the filter sees). With
   // dense_out and 0 < dense_filter_num < filter_num, *dense_out gets the same

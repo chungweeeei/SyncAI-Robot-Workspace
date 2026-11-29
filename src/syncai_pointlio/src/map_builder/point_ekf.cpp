@@ -25,24 +25,6 @@ void State::operator+=(const V30D & delta)
   acc += delta.segment<3>(27);
 }
 
-std::ostream & operator<<(std::ostream & os, const State & state)
-{
-  os << "==============START===============" << std::endl;
-  os << "r_wi: " << state.r_wi.eulerAngles(2, 1, 0).transpose() << std::endl;
-  os << "t_wi: " << state.t_wi.transpose() << std::endl;
-  os << "r_il: " << state.r_il.eulerAngles(2, 1, 0).transpose() << std::endl;
-  os << "t_il: " << state.t_il.transpose() << std::endl;
-  os << "v: " << state.v.transpose() << std::endl;
-  os << "bg: " << state.bg.transpose() << std::endl;
-  os << "ba: " << state.ba.transpose() << std::endl;
-  os << "g: " << state.g.transpose() << std::endl;
-  os << "omg: " << state.omg.transpose() << std::endl;
-  os << "acc: " << state.acc.transpose() << std::endl;
-  os << "===============END================" << std::endl;
-
-  return os;
-}
-
 void PointEKF::setConfig(const Config & config)
 {
   m_Q.setZero();

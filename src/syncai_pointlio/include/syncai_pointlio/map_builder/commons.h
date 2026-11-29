@@ -10,13 +10,6 @@ using PointVec = std::vector<PointType, Eigen::aligned_allocator<PointType>>;
 
 using M3D = Eigen::Matrix3d;
 using V3D = Eigen::Vector3d;
-using M3F = Eigen::Matrix3f;
-using V3F = Eigen::Vector3f;
-using M2D = Eigen::Matrix2d;
-using V2D = Eigen::Vector2d;
-using M2F = Eigen::Matrix2f;
-using V2F = Eigen::Vector2f;
-using M4D = Eigen::Matrix4d;
 using V4D = Eigen::Vector4d;
 
 template <typename T>

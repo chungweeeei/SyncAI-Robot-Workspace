@@ -969,8 +969,6 @@ void PointLIONode::publishResults()
   // "the last sample of the old run" has to mean.
   m_last_odom_time = m_package.cloud_end_time;
 
-  // world frame -> odom3D
-  // body_frame -> laser3D
   broadCastTF(
     m_tf_broadcaster, m_node_config.world_frame, m_node_config.body_frame,
     m_package.cloud_end_time);

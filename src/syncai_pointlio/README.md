@@ -1,14 +1,18 @@
 # syncai_pointlio
 
-The Point-LIO front end: point-by-point lidar-inertial odometry over the Livox
-MID360's `CustomMsg` + IMU, in the "output model" (the IMU is a measurement,
-body angular velocity and specific force are random-walk states, every lidar
-point is processed at its own timestamp, so there is no scan-undistortion
-step). It is the **only** source of the LIO odometry, the body-frame scan and
-the `pointlio_odom → pointlio_body` TF that everything downstream consumes.
+The Point-LIO front end: point-by-point lidar-inertial odometry over the
+robot's lidar and IMU — the G23's Livox MID360 (`CustomMsg`) or the Lynx M20's
+vendor lidars (a merged `PointCloud2` with per-point time) — in the "output
+model" (the IMU is a measurement, body angular velocity and specific force are
+random-walk states, every lidar point is processed at its own timestamp, so
+there is no scan-undistortion step). It is the **only** source of the LIO
+odometry, the body-frame scan and the `pointlio_odom → pointlio_body` TF that
+everything downstream consumes.
 
 ```
-          /<id>/livox/lidar  (CustomMsg)      /<id>/livox/imu
+   lidar_topic                                 imu_topic
+   G23  /<id>/livox/lidar  (CustomMsg)         G23  /<id>/livox/imu
+   M20  /LIDAR/POINTS_UDP  (PointCloud2)       M20  /IMU
                         │                           │
                         └──────────┬────────────────┘
                                    ▼
@@ -37,8 +41,8 @@ had to. `map_builder/` is the ported math (`point_ekf`, `imu_initializer`,
 
 | Input | Kind | Source | Used for |
 |---|---|---|---|
-| `lidar_topic`: `/<robot_id>/livox/lidar` (G23), `/LIDAR/POINTS_UDP` (M20) | `livox_ros_driver2/CustomMsg` (`lidar_type: 0`) or `sensor_msgs/PointCloud2` (`lidar_type: 1`), depth 100 | `syncai_bringup`'s Livox driver | The scan. `CustomMsg` carries per-point time in `curvature`; a `PointCloud2` does not, so the update degrades to one batch per scan (warned once). |
-| `imu_topic`: `/<robot_id>/livox/imu` (G23), `/IMU` (M20) | `sensor_msgs/Imu`, depth 2000 | the lidar's built-in IMU | Fused as a **measurement** (output model). Accelerations are multiplied by `imu_acc_scale` (Livox reports g-units). |
+| `lidar_topic`: `/<robot_id>/livox/lidar` (G23), `/LIDAR/POINTS_UDP` (M20) | `livox_ros_driver2/CustomMsg` (`lidar_type: 0`) or `sensor_msgs/PointCloud2` (`lidar_type: 1`), depth 100 | G23: `syncai_bringup`'s Livox driver. M20: the vendor's stack, through its relay | The scan. A `CustomMsg` carries each point's time offset; the M20's `PointCloud2` carries each point's absolute time in the field `lidar_time_field` names ("A cloud of two lidars"). A `PointCloud2` with no such field (a simulated scan) is one moment, and the update degrades to one batch per scan (warned once). |
+| `imu_topic`: `/<robot_id>/livox/imu` (G23), `/IMU` (M20) | `sensor_msgs/Imu`, depth 2000 | G23: the lidar's built-in IMU. M20: the vendor's body IMU | Fused as a **measurement** (output model). Accelerations are multiplied by `imu_acc_scale` (the Livox reports g-units, the M20 m/s²). |
 
 The two topics are **parameters** since 2026-11-24, `lidar_topic` /
 `imu_topic`; the launch's remappings of the relative `lidar` / `imu` did it
@@ -90,16 +94,17 @@ silence right after launch is normal.
 
 ### The frames
 
-`body_frame` is **the lidar's built-in IMU**, not the robot base and not the
-lidar itself: the filter's state is the IMU pose (`r_wi` / `t_wi`, which is
-what the TF broadcasts), and every point is moved from the lidar into the IMU
-frame through the fixed lidar → IMU extrinsic (`r_il` / `t_il`, ~5 cm on the
-MID360) before it is published. Its static counterpart in the robot tree is
-the URDF's `lidar_top_imu`, one `-t_il` from `lidar_top` (the lidar);
+`body_frame` is **the IMU** (on the G23 the lidar's built-in one), not the
+robot base and not the lidar itself: the filter's state is the IMU pose
+(`r_wi` / `t_wi`, which is what the TF broadcasts), and every point is moved
+from the lidar into the IMU frame through the fixed lidar → IMU extrinsic
+(`r_il` / `t_il`, ~5 cm on the MID360) before it is published. Its static
+counterpart in the robot tree is the URDF link that IMU is: the G23's
+`lidar_top_imu`, one `-t_il` from `lidar_top` (the lidar), and the M20's `imu`.
 `syncai_lio_bridge` maps the body pose onto `base_link` through its
-`lidar_frame`, which is still `lidar_top` until that repository moves to
-`lidar_top_imu`. This README said "physically the lidar" until 2026-10, and the
-bridge was built on that reading.
+`lidar_frame`, which names that link per model (its own `params/models/`).
+This README said "physically the lidar" until 2026-10, and the bridge was built
+on that reading until it moved to the IMU's link.
 
 The frame names are deliberately not `base_link` / `laser`, which they once
 were. `base_link` already has a parent from `syncai_lio_bridge`
@@ -492,19 +497,20 @@ MJCF `imu_site`, `satu_acc` 150 above the 80 m/s² seen over stairs, `r_il` fitt
 gyro against the cloud's rotation, the rest first guesses, marked). Every model's file must set all
 seven: with none in the factory file, a key left out runs on the C++ default.
 `config/models/model_keys.yaml` lists them (`model_keys`) and its test checks.
-A model file may also override a shared key (the M20's `lidar_filter_num` 20,
-for a cloud 3–5× a MID360's) and the input topics (above). **On the M20**
+A model file may also override a shared key (the M20's `lidar_filter_num` 5 on
+top of its relay's one point in four — one in 20 of a cloud 3–5× a MID360's —
+and its `dense_filter_num` 1) and the input topics (above). **On the M20**
 (robot01, 2026-11-24, stationary, 25 s): 10 scans/s matched at 97–99 %
 effective with a 1.4 cm residual, `|a|` 9.8, `lio_odom` at 10 Hz drifting under
 1 cm. Its cloud's per-point `timestamp` is read since 2026-11-25
-(`lidar_time_field`, "A cloud of two lidars" below). A model with no file fails the launch
+(`lidar_time_field`, "A cloud of two lidars" above). A model with no file fails the launch
 (`config/models/README.md`); `model_params_file:=` points at another file.
 
 | Parameter | Default (YAML) | Launch value | Notes |
 |---|---|---|---|
 | `world_frame` | `pointlio_odom` | `<robot_id>/pointlio_odom` | The YAML said `lidar` until 2026-10, and the code default still does; `pointlio_odom` is what `syncai_mapping`'s `pgo_node` derives in a bare run |
 | `body_frame` | `pointlio_body` | `<robot_id>/pointlio_body` | The lidar's IMU (see "The frames"); `body` until 2026-10, and still the code default |
-| `lidar_type` | `0` (`g23.yaml`) | | `0` Livox `CustomMsg`, `1` `PointCloud2` (Isaac Sim's has no per-point time; the M20's does, `lidar_time_field`) |
+| `lidar_type` | `0` (`g23.yaml`; `1` in `m20.yaml`) | | `0` Livox `CustomMsg`, `1` `PointCloud2` (the M20's carries per-point time, `lidar_time_field`; a simulated scan's does not) |
 | `lidar_time_field` | `""` (`timestamp` in `m20.yaml`) | | `lidar_type: 1` only: the cloud's float64 field of absolute seconds per point. Empty = none, a message is one moment at its header stamp. Named, every point gets its own time and the stream is cut into scans by it ("A cloud of two lidars"); a cloud without that field logs one error and is taken whole |
 | `lidar_merge_holdback` | `0.0` (`0.12` in `m20.yaml`) | | With `lidar_time_field`: seconds a scan waits behind the newest point before the filter gets it, for a lidar whose points come late — with `lidar_source_field`, the longest it waits. `0` waits for nothing (with sources: for nothing past them) and drops what comes after its scan went (counted in a WARN every 5 s) |
 | `lidar_merge_end_tolerance` | `0.0` (`0.001` in `m20.yaml`) | | With `lidar_time_field`: how short of a scan's end the lidars may stop and the scan still count as complete, s. The M20's sweeps start on the 100 ms grid line and end 0.1 ms before the next, so at `0` a message never completed its own scan and every scan waited a sweep for the next message (robot01, 2026-11-27: `merge wait` 56-91 ms mean, lio_odom ~200 ms old when received). A point for the last `end_tolerance` of a scan that comes after it went is late, dropped and counted. Must be under `lidar_scan_period` |
@@ -515,8 +521,8 @@ effective with a 1.4 cm residual, `|a|` 9.8, `lio_odom` at 10 Hz drifting under
 | `print_time_cost` | `false` | | Logs, per frame, `process()` time and the whole `timerCB` (process + deskew + publish) as a WARN. The total is the one to compare with the input queues: the subscriptions wait for all of it. |
 | `max_lidar_backlog` / `max_lidar_skip` | `0.3` / `2` | | The backlog guard (see "Falling behind"): beyond `max_lidar_backlog` seconds of buffered scans the oldest are skipped, at most `max_lidar_skip` in a row, their IMU still fused. **Write a float** for the first. `<= 0.0` processes every scan however late |
 | `health.summary_period` / `health.max_speed` / `health.min_effective_ratio` | `1.0` / `1.5` / `0.0` | | The health log (see "The health log"): one `lio health:` line per period (`<= 0.0` = off), a WARN when the speed exceeds `max_speed` (the robot tops out at 0.8 m/s) or a scan's matched share falls under `min_effective_ratio` (`0.0` = unchecked until a healthy robot's ratio is measured). **Write floats** |
-| `lidar_filter_num` | `6` | | Keep every n-th point: the filter's input and `body_cloud` |
-| `dense_filter_num` | `2` | | Keep every n-th point for `body_cloud_dense` only. A divisor of `lidar_filter_num` makes `body_cloud`'s points a subset (warned otherwise). 2 is the floor: at 1 a MID360 scan is ~320 KB, over CycloneDDS's default 208 KB receive buffer on `lo`. `<= 0` or `>= lidar_filter_num`: `body_cloud`'s points |
+| `lidar_filter_num` | `6` (`5` in `m20.yaml`) | | Keep every n-th point: the filter's input and `body_cloud`. The M20's counts the cloud its relay has already cut to one point in four, so 5 is one in 20 of the raw cloud — change the two together |
+| `dense_filter_num` | `2` (`1` in `m20.yaml`) | | Keep every n-th point for `body_cloud_dense` only. A divisor of `lidar_filter_num` makes `body_cloud`'s points a subset (warned otherwise). On the G23 2 is the floor: at 1 a MID360 scan is ~320 KB, over CycloneDDS's default 208 KB receive buffer on `lo`. The M20 runs 1, every point its relay sends, on Fast DDS. `<= 0` or `>= lidar_filter_num`: `body_cloud`'s points |
 | `lidar_min_range` / `lidar_max_range` | `0.5` (`g23.yaml`) / `30.0` | | metres |
 | `scan_resolution` / `map_resolution` | `0.25` / `0.2` | | Voxel sizes: the scan's downsampling, and the local map's one-point-per-voxel. The scan is coarser than fastlio2's 0.15 because every point group costs an EKF update; keep headroom on the Jetson. The map's is finer than the scan's so that scans from different poses fill it in (see "The local map" for why 0.2 and not the port's 0.3). |
 | `map_grid_resolution` / `map_capacity` / `map_nearby` | `2.0` / `1000000` / `6` | | The local map (see "The local map"): grid edge (m), LRU capacity (grids), search neighbourhood (`0` / `6` / `18` / `26`). Upstream Point-LIO's values. Out-of-range values log an ERROR and fall back to these. **Write the resolution as a float.** |
@@ -567,7 +573,7 @@ ros2 run tf2_ros tf2_echo <robot_id>/pointlio_odom <robot_id>/pointlio_body
 | `lio health: 10 scans in 1.0 s \| pts … near … eff …` | The health log, once a second (see "The health log"); a WARN with ` -- <reasons>` when one holds |
 | `lio health: no scan processed in the last 1.0 s (status …, lidar buffer N scans, IMU buffer M samples)` | Mapping stopped getting scans: lidar 0 = none arriving, lidar > 0 = the IMU not covering them. Once, until `lio health: scans processed again` |
 | `IMU gap of N ms (samples lost before this node?)` | Two consecutive IMU stamps more than 30 ms apart (throttled to 1 s). The MID360 alone stays under ~23 ms; a gap past that is samples dropped by the driver, DDS or this node's queue — the filter coasted through it without a measurement |
-| `PointCloud2 input has no per-point time` | `lidar_type: 1` with no `lidar_time_field` — batch update per scan, expected on Isaac |
+| `PointCloud2 input has no per-point time` | `lidar_type: 1` with no `lidar_time_field` — batch update per scan, expected on a simulated scan, not on the M20 |
 | `Per-point time from the cloud's 'timestamp' field: scans of 100 ms cut by time, handed to the filter once every lidar has passed their end (ring 0-95, ring 96-191), at most 120 ms behind the newest point; …` | `lidar_time_field` and `lidar_source_field` are set (the M20): the scan merger waits per lidar. Without the second the line ends `handed to the filter once 120 ms behind the newest point` |
 | `lidar ring 96-191: its newest point is 0.62 s behind the newest of all (lidar_source_timeout 0.50 s); scans no longer wait for it …` | That lidar sent no point for over the timeout: stopped, unplugged, or dropped by the vendor's merge. The scans go on without it. Once, until `lidar ring 96-191 is back after N s without points` |
 | `N of M lidar points in the last 5 s had a ring outside every range of lidar_source_bounds` | The cloud's numbering no longer matches the bounds; those points are kept but move no lidar's progress |
@@ -625,6 +631,8 @@ ros2 run tf2_ros tf2_echo <robot_id>/pointlio_odom <robot_id>/pointlio_body
   GPL-2.0.
   The node shell (`pointlio_node.*`, `main.cpp`) follows the workspace
   `.clang-format`.
-- `lidar_type: 1` and `imu_acc_scale` exist for the Isaac Sim path, whose
-  launch and params were removed from the fork in `890a54e` / `f3f752f`;
-  they are in that repo's git history.
+- `lidar_type: 1` and `imu_acc_scale` came in for the fork's Isaac Sim path
+  (its launch and params went in `890a54e` / `f3f752f` of that repo) and are
+  the M20's now: its vendor cloud is a `PointCloud2` and its IMU reads m/s².
+  A `PointCloud2` with no `lidar_time_field` — a simulated scan — still takes
+  the whole-message path.

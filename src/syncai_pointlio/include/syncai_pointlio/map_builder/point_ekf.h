@@ -38,8 +38,6 @@ struct State
   void initGravityDir(const V3D & gravity_dir) { g = gravity_dir.normalized() * State::gravity; }
 
   void operator+=(const V30D & delta);
-
-  friend std::ostream & operator<<(std::ostream & os, const State & state);
 };
 
 class PointEKF
