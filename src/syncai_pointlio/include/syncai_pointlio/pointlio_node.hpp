@@ -63,7 +63,7 @@ struct NodeConfig
   std::string imu_topic = "imu";
   // Per-point time of a PointCloud2 lidar (lidar_type 1), 2026-11-25. Empty
   // (the default): the cloud carries none, and a message is one moment at its
-  // header stamp, as it always was (Isaac Sim's rendered scan). Named (the
+  // header stamp, as it always was (a simulated scan). Named (the
   // M20's "timestamp", a float64 of absolute seconds): every point is given
   // its own time, and the messages go through a ScanMerger, which has the
   // whole argument -- the M20's merged cloud is two lidars whose sweeps are in
@@ -79,10 +79,12 @@ struct NodeConfig
   // the M20's sweeps end 0.1 ms before the grid line, and at 0 every scan
   // waited a sweep for the next message. None is read without
   // lidar_time_field.
+  //
+  // The three are the merger's own config (merger.holdback / .scan_period /
+  // .end_tolerance), declared straight into it; ScanMerger::Config::check()
+  // has what values it refuses, and the merger's constructor refuses them.
   std::string lidar_time_field = "";
-  double lidar_merge_holdback = 0.0;
-  double lidar_scan_period = 0.1;
-  double lidar_merge_end_tolerance = 0.0;
+  ScanMerger::Config merger;
   // The lidars of a merged cloud told apart (2026-11-25), so that a scan
   // waits for the one that is late rather than the full holdback: an integer
   // field of the cloud (the M20's "ring") and the bounds of each source's
@@ -90,9 +92,10 @@ struct NodeConfig
   // source whose newest point is lidar_source_timeout behind the newest of all
   // is down: WARNed once and no longer waited for. Empty field (the default):
   // one fixed holdback, as before. Read only with lidar_time_field.
+  // lidar_source_bounds / lidar_source_timeout are merger.source_bounds /
+  // .source_timeout; the bounds are handed to it only with a field to read
+  // them by (the params file's [0] is a placeholder for an empty list).
   std::string lidar_source_field = "";
-  std::vector<int64_t> lidar_source_bounds;
-  double lidar_source_timeout = 0.5;
   // Scale applied to linear_acceleration. Livox IMU reports g-units -> ~10.0 to get m/s^2.
   // Sensors already in m/s^2 (e.g. Isaac Sim, z~9.81 at rest) must use 1.0, since the
   // filter's gravity magnitude is fixed at 9.81 (point_ekf.cpp). satu_acc is compared
@@ -309,7 +312,7 @@ private:
   // (NodeConfig::lidar_time_field); null without one. Guarded by
   // m_state_data.lidar_mutex, as the buffers it fills are: pc2CB feeds it,
   // resetCB empties it, reportBacklog reads its counts.
-  std::unique_ptr<syncai_pointlio::ScanMerger> m_scan_merger;
+  std::unique_ptr<ScanMerger> m_scan_merger;
   // Whether the "no such time field in the cloud" error is out, pc2CB only
   bool m_time_field_missing_logged = false;
   // Whether the "no such source field in the cloud" error is out, pc2CB only

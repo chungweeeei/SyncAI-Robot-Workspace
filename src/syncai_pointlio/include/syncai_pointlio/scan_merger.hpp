@@ -8,6 +8,8 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -83,17 +85,17 @@ public:
     // rather than drop everything as late until the old time is reached.
     double restart_gap = 1.0;
     // The sources a point is put down to by its field value (Timed::sources):
-    // source i is [source_bounds[i], source_bounds[i + 1]). Empty (or fewer
-    // than two bounds): no sources, the fixed holdback alone. The caller checks
-    // that the bounds increase.
+    // source i is [source_bounds[i], source_bounds[i + 1]). Empty: no sources,
+    // the fixed holdback alone. Otherwise at least two, each above the one
+    // before (check()).
     std::vector<long> source_bounds;
     // A source this far behind the newest point of all is down, s
     double source_timeout = 0.5;
     // How close to a window's end the watermark must come for the window to
     // be complete, s: it goes once the watermark is at end - end_tolerance.
     // 0 = at the end itself. A point that comes for [end - end_tolerance, end)
-    // after its window went is late, dropped and counted like any other. The
-    // caller keeps it under scan_period.
+    // after its window went is late, dropped and counted like any other.
+    // Under scan_period (check()).
     //
     // Why (2026-11-27): the M20's two lidars are synchronised to whole tenths
     // of a second, so a message is one full sweep of each, [g, g + 99.9 ms],
@@ -103,6 +105,46 @@ public:
     // lio_odom ~200 ms old when received). The next sweep starts on the grid
     // line, so a tolerance well under a sweep takes nothing of it.
     double end_tolerance = 0.0;
+
+    // What is wrong with these values, or "" when they can be run on. The
+    // constructor refuses what this names, so a merger that exists is a
+    // valid one -- the node's, a test's or an offline tool's alike. Each is a
+    // value with no meaning rather than a poor choice: a scan of no length
+    // never ends; a negative wait hands a scan on before its own points are
+    // in; a tolerance of a whole scan hands a window on before any of them;
+    // sources that overlap or are empty put a point down to the wrong lidar;
+    // a timeout of nothing marks every source down at once.
+    std::string check() const
+    {
+      if (!(scan_period > 0.0)) {
+        return "scan_period must be > 0 (got " + std::to_string(scan_period) + " s)";
+      }
+      if (!(holdback >= 0.0)) {
+        return "holdback must be >= 0 (got " + std::to_string(holdback) + " s)";
+      }
+      if (!(end_tolerance >= 0.0) || !(end_tolerance < scan_period)) {
+        return "end_tolerance must be >= 0 and under scan_period " + std::to_string(scan_period) +
+               " s (got " + std::to_string(end_tolerance) + " s)";
+      }
+      if (!source_bounds.empty()) {
+        bool increasing = source_bounds.size() >= 2;
+        for (std::size_t i = 1; i < source_bounds.size(); ++i) {
+          increasing = increasing && source_bounds[i] > source_bounds[i - 1];
+        }
+        if (!increasing) {
+          std::string listed;
+          for (const long b : source_bounds)
+            listed += (listed.empty() ? "" : ", ") + std::to_string(b);
+          return "source_bounds must be empty or at least two increasing values (got [" + listed +
+                 "])";
+        }
+        if (!(source_timeout > 0.0)) {
+          return "source_timeout must be > 0 with source_bounds set (got " +
+                 std::to_string(source_timeout) + " s)";
+        }
+      }
+      return "";
+    }
   };
 
   // One message's points and their absolute times, index for index
@@ -156,9 +198,12 @@ public:
     double seconds = 0.0;
   };
 
+  // Throws std::invalid_argument on a config check() refuses.
   explicit ScanMerger(const Config & config) : m_config(config)
   {
-    if (m_config.source_bounds.size() >= 2) m_sources.resize(m_config.source_bounds.size() - 1);
+    const std::string problem = m_config.check();
+    if (!problem.empty()) throw std::invalid_argument("ScanMerger: " + problem);
+    if (!m_config.source_bounds.empty()) m_sources.resize(m_config.source_bounds.size() - 1);
   }
 
   const Config & config() const { return m_config; }

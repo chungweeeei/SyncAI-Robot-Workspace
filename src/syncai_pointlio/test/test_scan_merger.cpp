@@ -13,10 +13,14 @@
 //    is dropped and counted, never moved into a later scan;
 //  - a stream that starts again (a bag replayed) or stops for a while does not
 //    wedge it, and a lidar that stops is reported once, as is its return.
+//  - a merger that exists runs on values with a meaning: the constructor
+//    refuses what Config::check() names (the node used to check, and a test
+//    or an offline tool could build one on anything).
 
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <stdexcept>
 #include <vector>
 
 #include "syncai_pointlio/scan_merger.hpp"
@@ -610,4 +614,68 @@ TEST(ScanMergerSources, PointInsideTheToleranceAfterItsScanIsLate)
   const auto stats = run.merger.takeStats();
   EXPECT_EQ(stats.late_points, 1u);
   EXPECT_NEAR(stats.max_late, 0.0005, 1e-6);
+}
+
+// The configs the node runs on are accepted: the M20's two, and the default
+// (no sources, no holdback).
+TEST(ScanMergerConfig, TheConfigsInUseAreAccepted)
+{
+  EXPECT_EQ(ScanMerger::Config().check(), "");
+  EXPECT_EQ(m20Config().check(), "");
+  ScanMerger::Config config = m20SourcesConfig();
+  config.end_tolerance = 0.001;
+  EXPECT_EQ(config.check(), "");
+  EXPECT_NO_THROW(ScanMerger merger(config));
+}
+
+// One value at a time off the M20's config: check() names the field, and the
+// constructor throws rather than build a merger on it.
+TEST(ScanMergerConfig, EachValueWithNoMeaningIsRefused)
+{
+  struct Case
+  {
+    const char * field;
+    void (*spoil)(ScanMerger::Config &);
+  };
+  const Case cases[] = {
+    // A scan of no length never ends
+    {"scan_period", [](ScanMerger::Config & c) { c.scan_period = 0.0; }},
+    {"scan_period", [](ScanMerger::Config & c) { c.scan_period = -0.1; }},
+    {"scan_period", [](ScanMerger::Config & c) { c.scan_period = std::nan(""); }},
+    // A negative wait hands a scan on before its own points are in
+    {"holdback", [](ScanMerger::Config & c) { c.holdback = -0.01; }},
+    // Negative waits past the end for nothing; a whole scan hands a window on
+    // before any of its points
+    {"end_tolerance", [](ScanMerger::Config & c) { c.end_tolerance = -0.001; }},
+    {"end_tolerance", [](ScanMerger::Config & c) { c.end_tolerance = c.scan_period; }},
+    // One bound is no range; equal or falling bounds are empty or overlapping
+    // ones
+    {"source_bounds", [](ScanMerger::Config & c) { c.source_bounds = {0}; }},
+    {"source_bounds",
+     [](ScanMerger::Config & c) {
+       c.source_bounds = {0, 96, 96};
+     }},
+    {"source_bounds",
+     [](ScanMerger::Config & c) {
+       c.source_bounds = {0, 192, 96};
+     }},
+    // A timeout of nothing marks every source down at once
+    {"source_timeout", [](ScanMerger::Config & c) { c.source_timeout = 0.0; }},
+  };
+  for (const Case & c : cases) {
+    ScanMerger::Config config = m20SourcesConfig();
+    c.spoil(config);
+    const std::string problem = config.check();
+    EXPECT_NE(problem.find(c.field), std::string::npos) << c.field << ": \"" << problem << "\"";
+    EXPECT_THROW(ScanMerger merger(config), std::invalid_argument) << c.field;
+  }
+}
+
+// Without sources the timeout is not read, so it is not judged either: the
+// factory params carry a source_timeout for every robot, the G23's included.
+TEST(ScanMergerConfig, SourceTimeoutIsOnlyJudgedWithSources)
+{
+  ScanMerger::Config config = m20Config();
+  config.source_timeout = 0.0;
+  EXPECT_EQ(config.check(), "");
 }

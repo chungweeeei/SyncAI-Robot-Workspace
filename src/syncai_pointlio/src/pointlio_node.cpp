@@ -87,45 +87,25 @@ PointLIONode::PointLIONode() : Node("pointlio_node")
       this->get_logger(), "[PointLIONode][%s] Lidar input: sensor_msgs/PointCloud2 (%s)", __func__,
       m_pc2_sub->get_topic_name());
     if (!m_node_config.lidar_time_field.empty()) {
-      if (m_node_config.lidar_scan_period <= 0.0 || m_node_config.lidar_merge_holdback < 0.0) {
-        // A scan of no length never ends, and a negative wait hands a scan on
-        // before its own points are in: neither is a value to run on.
+      // The one rule the merger cannot check itself: it never sees the field's
+      // name, only the bounds, and with none it would run on the fixed
+      // holdback alone and say nothing.
+      if (!m_node_config.lidar_source_field.empty() && m_node_config.merger.source_bounds.empty()) {
         throw std::invalid_argument(
-          "lidar_scan_period must be > 0 and lidar_merge_holdback >= 0 (got " +
-          std::to_string(m_node_config.lidar_scan_period) + " s, " +
-          std::to_string(m_node_config.lidar_merge_holdback) + " s)");
+          "lidar_source_field '" + m_node_config.lidar_source_field +
+          "' is set but lidar_source_bounds is empty: give each lidar's range of that field's "
+          "values as [b0, b1, ...], or leave the field empty for one fixed holdback");
       }
-      if (
-        m_node_config.lidar_merge_end_tolerance < 0.0 ||
-        m_node_config.lidar_merge_end_tolerance >= m_node_config.lidar_scan_period) {
-        // Negative waits past the end for nothing; a whole scan or more would
-        // hand a window on before any of its points are in.
+      try {
+        m_scan_merger = std::make_unique<ScanMerger>(m_node_config.merger);
+      } catch (const std::invalid_argument & e) {
+        // The merger names its own fields; say which parameter each one is.
         throw std::invalid_argument(
-          "lidar_merge_end_tolerance must be >= 0 and under lidar_scan_period (got " +
-          std::to_string(m_node_config.lidar_merge_end_tolerance) + " s)");
+          std::string(e.what()) +
+          " -- its parameters: holdback = lidar_merge_holdback, scan_period = lidar_scan_period, "
+          "end_tolerance = lidar_merge_end_tolerance, source_bounds = lidar_source_bounds, "
+          "source_timeout = lidar_source_timeout");
       }
-      syncai_pointlio::ScanMerger::Config merger_config;
-      merger_config.holdback = m_node_config.lidar_merge_holdback;
-      merger_config.scan_period = m_node_config.lidar_scan_period;
-      merger_config.end_tolerance = m_node_config.lidar_merge_end_tolerance;
-      if (!m_node_config.lidar_source_field.empty()) {
-        // Sources that overlap or are empty would put a point down to the
-        // wrong lidar, and a timeout of nothing marks every source down at
-        // once: neither is a value to run on.
-        const auto & bounds = m_node_config.lidar_source_bounds;
-        bool increasing = bounds.size() >= 2;
-        for (std::size_t i = 1; i < bounds.size(); ++i) increasing &= bounds[i] > bounds[i - 1];
-        if (!increasing || m_node_config.lidar_source_timeout <= 0.0) {
-          throw std::invalid_argument(
-            "lidar_source_field '" + m_node_config.lidar_source_field +
-            "' needs lidar_source_bounds of at least two increasing values (got " +
-            std::to_string(bounds.size()) + ") and lidar_source_timeout > 0 (got " +
-            std::to_string(m_node_config.lidar_source_timeout) + " s)");
-        }
-        merger_config.source_bounds.assign(bounds.begin(), bounds.end());
-        merger_config.source_timeout = m_node_config.lidar_source_timeout;
-      }
-      m_scan_merger = std::make_unique<syncai_pointlio::ScanMerger>(merger_config);
       if (m_scan_merger->numSources() > 0) {
         std::string ranges;
         for (std::size_t i = 0; i < m_scan_merger->numSources(); ++i) {
@@ -137,17 +117,17 @@ PointLIONode::PointLIONode() : Node("pointlio_node")
           "time, handed to the filter once every lidar has passed their end (%s; %.1f ms short "
           "of it counts), at most %.0f ms behind the newest point; a lidar %.1f s behind the "
           "others is not waited for",
-          __func__, m_node_config.lidar_time_field.c_str(), m_node_config.lidar_scan_period * 1e3,
-          ranges.c_str(), m_node_config.lidar_merge_end_tolerance * 1e3,
-          m_node_config.lidar_merge_holdback * 1e3, m_node_config.lidar_source_timeout);
+          __func__, m_node_config.lidar_time_field.c_str(), m_node_config.merger.scan_period * 1e3,
+          ranges.c_str(), m_node_config.merger.end_tolerance * 1e3,
+          m_node_config.merger.holdback * 1e3, m_node_config.merger.source_timeout);
       } else {
         RCLCPP_INFO(
           this->get_logger(),
           "[PointLIONode][%s] Per-point time from the cloud's '%s' field: scans of %.0f ms cut by "
           "time, handed to the filter once %.0f ms behind the newest point (%.1f ms short of it "
           "counts)",
-          __func__, m_node_config.lidar_time_field.c_str(), m_node_config.lidar_scan_period * 1e3,
-          m_node_config.lidar_merge_holdback * 1e3, m_node_config.lidar_merge_end_tolerance * 1e3);
+          __func__, m_node_config.lidar_time_field.c_str(), m_node_config.merger.scan_period * 1e3,
+          m_node_config.merger.holdback * 1e3, m_node_config.merger.end_tolerance * 1e3);
       }
     }
   } else {
@@ -219,18 +199,23 @@ void PointLIONode::loadParameters()
   // Per-point time of a PointCloud2 lidar and the scan merger; NodeConfig has the argument
   m_node_config.lidar_time_field =
     this->declare_parameter("lidar_time_field", m_node_config.lidar_time_field);
-  m_node_config.lidar_merge_holdback =
-    this->declare_parameter("lidar_merge_holdback", m_node_config.lidar_merge_holdback);
-  m_node_config.lidar_scan_period =
-    this->declare_parameter("lidar_scan_period", m_node_config.lidar_scan_period);
-  m_node_config.lidar_merge_end_tolerance = this->declare_parameter(
-    "lidar_merge_end_tolerance", m_node_config.lidar_merge_end_tolerance);
+  m_node_config.merger.holdback =
+    this->declare_parameter("lidar_merge_holdback", m_node_config.merger.holdback);
+  m_node_config.merger.scan_period =
+    this->declare_parameter("lidar_scan_period", m_node_config.merger.scan_period);
+  m_node_config.merger.end_tolerance =
+    this->declare_parameter("lidar_merge_end_tolerance", m_node_config.merger.end_tolerance);
   m_node_config.lidar_source_field =
     this->declare_parameter("lidar_source_field", m_node_config.lidar_source_field);
-  m_node_config.lidar_source_bounds =
+  // Handed to the merger only with a field to read them by: the params file
+  // cannot write an empty list (it has no type), so its [0] is a placeholder.
+  const std::vector<int64_t> source_bounds =
     this->declare_parameter("lidar_source_bounds", std::vector<int64_t>{});
-  m_node_config.lidar_source_timeout =
-    this->declare_parameter("lidar_source_timeout", m_node_config.lidar_source_timeout);
+  if (!m_node_config.lidar_source_field.empty()) {
+    m_node_config.merger.source_bounds.assign(source_bounds.begin(), source_bounds.end());
+  }
+  m_node_config.merger.source_timeout =
+    this->declare_parameter("lidar_source_timeout", m_node_config.merger.source_timeout);
   m_node_config.imu_acc_scale =
     this->declare_parameter("imu_acc_scale", m_node_config.imu_acc_scale);
   // The backlog guard; NodeConfig has the argument.
@@ -432,7 +417,7 @@ void PointLIONode::pc2CB(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
       "%s); the lidars cannot be told apart, so every scan waits the full lidar_merge_holdback "
       "(%.0f ms)",
       __func__, m_node_config.lidar_source_field.c_str(), m_pc2_sub->get_topic_name(),
-      fieldNames(*msg).c_str(), m_node_config.lidar_merge_holdback * 1e3);
+      fieldNames(*msg).c_str(), m_node_config.merger.holdback * 1e3);
     m_source_field_missing_logged = true;
   }
 
@@ -465,10 +450,10 @@ void PointLIONode::ingestStream(
   const std::vector<double> & dense_times, const std::vector<long> * sources)
 {
   std::lock_guard<std::mutex> lock(m_state_data.lidar_mutex);
-  std::vector<syncai_pointlio::ScanMerger::Scan> scans;
-  syncai_pointlio::ScanMerger::Timed dense_in;
+  std::vector<ScanMerger::Scan> scans;
+  ScanMerger::Timed dense_in;
   if (dense != cloud && dense_times.size() == dense->size()) dense_in = {dense, &dense_times};
-  syncai_pointlio::ScanMerger::Timed sparse_in{cloud, &times};
+  ScanMerger::Timed sparse_in{cloud, &times};
   sparse_in.sources = sources;
   m_scan_merger->add(sparse_in, dense_in, scans);
   for (const auto & e : m_scan_merger->takeEvents()) {
@@ -484,7 +469,7 @@ void PointLIONode::ingestStream(
         "[PointLIONode][%s] lidar %s: its newest point is %.2f s behind the newest of all "
         "(lidar_source_timeout %.2f s); scans no longer wait for it and are made without it "
         "until it is back -- is that lidar running?",
-        __func__, sourceName(e.source).c_str(), e.seconds, m_node_config.lidar_source_timeout);
+        __func__, sourceName(e.source).c_str(), e.seconds, m_node_config.merger.source_timeout);
     }
   }
   // The merger hands on no scan without a point.
@@ -767,7 +752,7 @@ void PointLIONode::reportBacklog()
   // back to it, so the map and the odometry are that lidar's short for the
   // moment.
   if (m_scan_merger) {
-    syncai_pointlio::ScanMerger::Stats stats;
+    ScanMerger::Stats stats;
     {
       std::lock_guard<std::mutex> lock(m_state_data.lidar_mutex);
       stats = m_scan_merger->takeStats();
@@ -779,7 +764,7 @@ void PointLIONode::reportBacklog()
         "their scan had gone to the filter, up to %.0f ms behind it, and were dropped: a lidar's "
         "points are arriving later than lidar_merge_holdback (%.0f ms) waits for",
         __func__, stats.late_points, stats.points, 100.0 * stats.late_points / stats.points, window,
-        stats.max_late * 1e3, m_node_config.lidar_merge_holdback * 1e3);
+        stats.max_late * 1e3, m_node_config.merger.holdback * 1e3);
     }
     if (stats.unmatched_points > 0) {
       RCLCPP_WARN(
@@ -959,7 +944,7 @@ void PointLIONode::reportHealth()
   // -- how much older the odometry is for waiting on a late lidar.
   std::string merge_wait;
   if (m_scan_merger) {
-    syncai_pointlio::ScanMerger::Wait wait;
+    ScanMerger::Wait wait;
     {
       std::lock_guard<std::mutex> lock(m_state_data.lidar_mutex);
       wait = m_scan_merger->takeWait();
