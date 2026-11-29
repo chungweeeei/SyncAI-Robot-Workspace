@@ -895,7 +895,9 @@ void LocalizerNode::timerCB()
     m_state.good_map_body_r = cand_r * current_local_r;
     m_state.good_map_body_t = cand_r * current_local_t + cand_t;
   }
-  m_estimate.accept();
+  // `pred` is the guess this round started from when it had one; one queued
+  // since has not been registered against and is left for the next round.
+  m_estimate.accept(service_pending ? std::optional<M4F>(pred) : std::nullopt);
   m_state.guess_seen_valid = false;
 
   // Only an ordinary tracking round is a pose worth booting from: a service

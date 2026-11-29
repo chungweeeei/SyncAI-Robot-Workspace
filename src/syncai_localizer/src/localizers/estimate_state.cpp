@@ -22,10 +22,11 @@ bool EstimateState::withdraw(const Eigen::Matrix4f & pose)
   return true;
 }
 
-bool EstimateState::accept()
+bool EstimateState::accept(const std::optional<Eigen::Matrix4f> & round_guess)
 {
   std::lock_guard<std::mutex> lock(m_mutex);
   if (m_state.converged || !m_state.pending) return false;
+  if (!round_guess || m_state.pending->pose != *round_guess) return false;
   m_state.pending.reset();
   m_state.converged = true;
   m_state.established = true;

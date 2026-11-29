@@ -33,7 +33,7 @@ TEST(EstimateState, EveryQueuedGuessClearsConvergedAndChangesTheEpoch)
 {
   EstimateState state;
   state.queue(poseAt(1.0f), GuessOwner::kTimer);
-  ASSERT_TRUE(state.accept());
+  ASSERT_TRUE(state.accept(poseAt(1.0f)));
   const auto before = state.snapshot();
   ASSERT_TRUE(before.converged);
 
@@ -53,18 +53,59 @@ TEST(EstimateState, EveryQueuedGuessClearsConvergedAndChangesTheEpoch)
 TEST(EstimateState, AcceptTurnsThePendingGuessIntoAnEstablishedPose)
 {
   EstimateState state;
-  EXPECT_FALSE(state.accept()) << "nothing pending: a tracking round changes nothing";
+  EXPECT_FALSE(state.accept(std::nullopt)) << "nothing pending: a tracking round changes nothing";
   EXPECT_FALSE(state.snapshot().converged);
 
   state.queue(poseAt(1.0f), GuessOwner::kTimer);
-  EXPECT_TRUE(state.accept());
+  EXPECT_TRUE(state.accept(poseAt(1.0f)));
   const auto s = state.snapshot();
   EXPECT_FALSE(s.pending);
   EXPECT_TRUE(s.converged);
   EXPECT_TRUE(s.established);
 
-  EXPECT_FALSE(state.accept()) << "later rounds have no guess to accept";
+  EXPECT_FALSE(state.accept(std::nullopt)) << "later rounds have no guess to accept";
   EXPECT_TRUE(state.snapshot().converged);
+}
+
+// A round takes ~50 ms of each 200 ms while the robot moves, and a guess can be
+// queued in the middle of one. That round registered from something else, so
+// its success says nothing about the new guess: relocalize_check must not
+// answer true for a guess no round has tried.
+TEST(EstimateState, AGuessQueuedDuringARoundIsNotAcceptedByThatRound)
+{
+  // The round began as an odometry-fed one.
+  EstimateState tracking;
+  tracking.queue(poseAt(2.0f), GuessOwner::kTimer);
+  EXPECT_FALSE(tracking.accept(std::nullopt));
+  auto s = tracking.snapshot();
+  ASSERT_TRUE(s.pending);
+  EXPECT_EQ(s.pending->pose, poseAt(2.0f));
+  EXPECT_FALSE(s.converged);
+  EXPECT_FALSE(s.established);
+
+  // The round began from an older guess.
+  EstimateState replaced;
+  replaced.queue(poseAt(1.0f), GuessOwner::kTimer);
+  replaced.queue(poseAt(2.0f), GuessOwner::kTimer);
+  EXPECT_FALSE(replaced.accept(poseAt(1.0f)));
+  s = replaced.snapshot();
+  ASSERT_TRUE(s.pending);
+  EXPECT_EQ(s.pending->pose, poseAt(2.0f));
+  EXPECT_FALSE(s.converged);
+
+  // The next round takes the new guess and may accept it.
+  EXPECT_TRUE(replaced.accept(poseAt(2.0f)));
+  EXPECT_TRUE(replaced.snapshot().converged);
+}
+
+// reset_odometry queues its seed and handOverAndAwait queues the same pose
+// again; the round between the two took the first and must still count.
+TEST(EstimateState, TheSamePoseQueuedAgainIsStillTheGuessTheRoundTook)
+{
+  EstimateState state;
+  state.queue(poseAt(1.0f), GuessOwner::kService);
+  state.queue(poseAt(1.0f), GuessOwner::kService);
+  EXPECT_TRUE(state.accept(poseAt(1.0f)));
 }
 
 // The timer's guess_timeout_sec and a service's deadline both withdraw the
@@ -96,7 +137,7 @@ TEST(EstimateState, WithdrawLeavesConvergedAndEstablishedAlone)
   EXPECT_FALSE(s.established);
 
   state.queue(poseAt(1.0f), GuessOwner::kTimer);
-  ASSERT_TRUE(state.accept());
+  ASSERT_TRUE(state.accept(poseAt(1.0f)));
   state.queue(poseAt(3.0f), GuessOwner::kTimer);
   ASSERT_TRUE(state.withdraw(poseAt(3.0f)));
   s = state.snapshot();
@@ -109,7 +150,7 @@ TEST(EstimateState, MapLoadNamesTheMapChangesTheEpochAndUnestablishesThePose)
   EstimateState state;
   state.onMapLoaded("dp");
   state.queue(poseAt(1.0f), GuessOwner::kTimer);
-  ASSERT_TRUE(state.accept());
+  ASSERT_TRUE(state.accept(poseAt(1.0f)));
   const auto before = state.snapshot();
   ASSERT_TRUE(before.established);
 
@@ -130,7 +171,7 @@ TEST(EstimateState, LatestGuessFollowsTheLastQueueNotThePendingOne)
   state.queue(poseAt(1.0f), GuessOwner::kService);
   EXPECT_TRUE(state.isLatestGuess(poseAt(1.0f)));
 
-  ASSERT_TRUE(state.accept());
+  ASSERT_TRUE(state.accept(poseAt(1.0f)));
   EXPECT_TRUE(state.isLatestGuess(poseAt(1.0f))) << "accepted, not replaced";
 
   state.queue(poseAt(2.0f), GuessOwner::kTimer);

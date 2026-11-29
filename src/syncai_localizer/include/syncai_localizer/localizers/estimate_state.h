@@ -55,9 +55,12 @@ public:
   // is left alone. True when it was dropped.
   bool withdraw(const Eigen::Matrix4f & pose);
 
-  // The timer registered: a pending guess becomes converged and the pose
-  // established. True when there was one.
-  bool accept();
+  // The timer registered from `round_guess`, the guess it took when the round
+  // began (nullopt: none, an odometry-fed round). The pending guess becomes
+  // converged and the pose established only when it is that one: a guess
+  // queued while the round was registering has not been tried, and stays
+  // pending for the next round. True when it was accepted.
+  bool accept(const std::optional<Eigen::Matrix4f> & round_guess);
 
   // A pose on the previous map, and a confirmation of it, say nothing about
   // this one.
