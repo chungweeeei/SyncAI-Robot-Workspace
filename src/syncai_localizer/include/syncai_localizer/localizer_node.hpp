@@ -52,6 +52,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "syncai_common/msg/localization_status.hpp"
 #include "syncai_common/srv/auto_localize.hpp"
@@ -347,6 +348,27 @@ struct ScanRecord
   Pose3 odom;  // localmap_T_body
 };
 
+// What one tick of the timer registers from, taken before it decides whether to.
+struct RoundInput
+{
+  rclcpp::Time now{0, 0, RCL_SYSTEM_TIME};
+  // The loaded map's name at the snapshot: a relocalize that switched maps since makes the
+  // round's pose one on the previous map, and the last pose file is not written from it.
+  std::string map;
+  // A guess is pending, and this round starts from it rather than from odometry.
+  bool service_pending = false;
+  // Inside post_reloc_settle after a guess: full rate and full alpha, like the guess itself.
+  bool settling = false;
+  // The pending guess, or offset x odometry (map_T_body either way).
+  M4F start = M4F::Identity();
+  // The newest scan's odometry pose and stamp, and the reset_epoch they were read under.
+  Pose3 odom;
+  builtin_interfaces::msg::Time stamp;
+  uint64_t reset_epoch = 0;
+  // The newest track_accum_scans records, the newest last.
+  std::vector<ScanRecord> window;
+};
+
 struct NodeState
 {
   std::mutex message_mutex;
@@ -529,7 +551,7 @@ public:
 
   // Broadcast map -> local_frame at `time` with the current offset, unless it
   // is the transform last sent and tf_keepalive_sec has not passed since.
-  void sendBroadCastTF(builtin_interfaces::msg::Time & time);
+  void sendBroadCastTF(const builtin_interfaces::msg::Time & time);
 
   // `relocalize`: (re)load a map and store the request's RAW 6-DOF pose as the
   // next guess. Runs on the services' callback group.
@@ -589,6 +611,17 @@ private:
 
   // map_T_body at the newest odometry, from the current offset.
   Pose3 currentMapPose();
+
+  // timerCB's steps, in order. The config start pose, applied once on the first odometry.
+  void applyBootGuessOnce();
+  // The pending guess (withdrawn here when it timed out) or the odometry prediction, with
+  // the newest scan and its window.
+  RoundInput snapshotRound(const rclcpp::Time & now);
+  // The blend weight to register with, or nullopt to rebroadcast the offset and skip the
+  // round: no map, lost and backing off, or parked and recently registered.
+  std::optional<double> decideRegistration(const RoundInput & in);
+  // One registration round, from align to the broadcast.
+  void registerRound(const RoundInput & in, double alpha);
 
   // One `loc stats:` line a minute from the round counters in NodeState.
   void logRoundStats(const rclcpp::Time & now);

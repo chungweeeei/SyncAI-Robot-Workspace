@@ -447,28 +447,7 @@ void LocalizerNode::timerCB()
   publishStatusIfChanged();
   if (!m_state.message_received) return;
 
-  // The known start pose from config: only once the first odom has arrived is there a "current
-  // estimate" to fill in roll/pitch/z, so it is applied here rather than in the constructor. It
-  // gets exactly one chance — the flag is cleared first, so even if it is skipped because no
-  // map is loaded, it does not linger until some later relocalize finishes loading a map and
-  // then suddenly overwrite that call's guess.
-  if (m_state.initial_pose_pending) {
-    m_state.initial_pose_pending = false;
-    if (m_localizer->isMapLoaded()) {
-      // The ground's z only from the last pose file (NodeConfig::initial_pose_use_ground_z):
-      // at boot the current estimate is Point-LIO's origin, i.e. whatever storey the map's
-      // origin is on, and a robot shut down on another one would start a storey out.
-      std::optional<double> ground_z;
-      if (m_config.initial_pose_use_ground_z) ground_z = m_config.initial_pose_ground_z;
-      applyPlanarGuess(
-        m_config.initial_pose_x, m_config.initial_pose_y, m_config.initial_pose_yaw, "config",
-        ground_z);
-    } else {
-      RCLCPP_WARN(
-        this->get_logger(),
-        "initial pose from config skipped: no map loaded — use the relocalize service");
-    }
-  }
+  applyBootGuessOnce();
 
   // reset_odometry owns last_offset while Point-LIO restarts: keep the TF
   // alive (under message_mutex, which the service writes the offset under)
@@ -494,7 +473,44 @@ void LocalizerNode::timerCB()
   m_state.last_send_tf_time = rclcpp::Clock().now();
   const rclcpp::Time now = rclcpp::Clock().now();
 
+  const RoundInput in = snapshotRound(now);
+  const std::optional<double> alpha = decideRegistration(in);
+  if (!alpha) {
+    sendBroadCastTF(in.stamp);
+    return;
+  }
   // Run rough + refine ICP and update the offset on success.
+  registerRound(in, *alpha);
+}
+
+void LocalizerNode::applyBootGuessOnce()
+{
+  // The known start pose from config: only once the first odom has arrived is there a "current
+  // estimate" to fill in roll/pitch/z, so it is applied here rather than in the constructor. It
+  // gets exactly one chance — the flag is cleared first, so even if it is skipped because no
+  // map is loaded, it does not linger until some later relocalize finishes loading a map and
+  // then suddenly overwrite that call's guess.
+  if (m_state.initial_pose_pending) {
+    m_state.initial_pose_pending = false;
+    if (m_localizer->isMapLoaded()) {
+      // The ground's z only from the last pose file (NodeConfig::initial_pose_use_ground_z):
+      // at boot the current estimate is Point-LIO's origin, i.e. whatever storey the map's
+      // origin is on, and a robot shut down on another one would start a storey out.
+      std::optional<double> ground_z;
+      if (m_config.initial_pose_use_ground_z) ground_z = m_config.initial_pose_ground_z;
+      applyPlanarGuess(
+        m_config.initial_pose_x, m_config.initial_pose_y, m_config.initial_pose_yaw, "config",
+        ground_z);
+    } else {
+      RCLCPP_WARN(
+        this->get_logger(),
+        "initial pose from config skipped: no map loaded — use the relocalize service");
+    }
+  }
+}
+
+RoundInput LocalizerNode::snapshotRound(const rclcpp::Time & now)
+{
   const EstimateState::Snapshot estimate = m_estimate.snapshot();
   const std::string round_map = estimate.map;
   bool service_pending = estimate.pending.has_value();
@@ -564,14 +580,33 @@ void LocalizerNode::timerCB()
   }
   const bool settling = now < m_state.settle_until;
 
+  RoundInput in;
+  in.now = now;
+  in.map = round_map;
+  in.service_pending = service_pending;
+  in.settling = settling;
+  in.start = initial_guess;
+  in.odom = current_local;
+  in.stamp = current_time;
+  in.reset_epoch = reset_epoch;
+  in.window = std::move(window);
+  return in;
+}
+
+std::optional<double> LocalizerNode::decideRegistration(const RoundInput & in)
+{
+  const rclcpp::Time & now = in.now;
+  const bool service_pending = in.service_pending;
+  const bool settling = in.settling;
+  const Pose3 & current_local = in.odom;
+
   // No map loaded: nothing to register against, so keep the offset (the identity until a map
   // is loaded) on TF and skip the round. Without this the round reaches align(), which fails
   // outright on the empty target, and after lost_backoff.after_rounds of those the node warns
   // that it is lost -- on a robot that was never given a map. No guess can be pending here:
   // relocalize loads its map before queueing one and initialpose is dropped without a map.
   if (!m_localizer->isMapLoaded()) {
-    sendBroadCastTF(current_time);
-    return;
+    return std::nullopt;
   }
 
   // lost_backoff (NodeConfig): a lost robot with no guess to try registers
@@ -583,8 +618,7 @@ void LocalizerNode::timerCB()
     !service_pending && !settling && m_config.lost_backoff_interval > 0.0 &&
     m_state.not_converged_streak >= m_config.lost_backoff_after_rounds &&
     (now - m_state.last_not_converged_time).seconds() < m_config.lost_backoff_interval) {
-    sendBroadCastTF(current_time);
-    return;
+    return std::nullopt;
   }
 
   double alpha = 1.0;
@@ -598,11 +632,25 @@ void LocalizerNode::timerCB()
     if (m_state.has_reg && !moved && !stale) {
       // Parked and recently registered: the correct offset is whatever we
       // already hold. Rebroadcast it and skip GICP entirely.
-      sendBroadCastTF(current_time);
-      return;
+      return std::nullopt;
     }
     if (!moved) alpha = m_config.static_blend_alpha;
   }
+
+  return alpha;
+}
+
+void LocalizerNode::registerRound(const RoundInput & in, double alpha)
+{
+  const rclcpp::Time & now = in.now;
+  const std::string & round_map = in.map;
+  const bool service_pending = in.service_pending;
+  const bool settling = in.settling;
+  const Pose3 & current_local = in.odom;
+  const builtin_interfaces::msg::Time & current_time = in.stamp;
+  const uint64_t reset_epoch = in.reset_epoch;
+  const std::vector<ScanRecord> & window = in.window;
+  M4F initial_guess = in.start;
 
   // The source: the window composed into the newest scan's body frame
   // (NodeConfig::track_accum_scans). With one scan the cloud goes in as it
@@ -1413,7 +1461,7 @@ void LocalizerNode::syncCB(
   }
 }
 
-void LocalizerNode::sendBroadCastTF(builtin_interfaces::msg::Time & time)
+void LocalizerNode::sendBroadCastTF(const builtin_interfaces::msg::Time & time)
 {
   // Exact comparisons on purpose: any change to the offset, however small, is
   // a new transform, and an unchanged one is bit-for-bit the stored matrix
