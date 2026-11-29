@@ -1,38 +1,16 @@
 #ifndef SYNCAI_LOCALIZER__LOCALIZER_NODE_HPP_
 #define SYNCAI_LOCALIZER__LOCALIZER_NODE_HPP_
 
-// The ROS shell around the two-stage GICP relocalizer. The registration
-// itself lives in localizers/ (icp_localizer.*, small_gicp's RegistrationPCL
-// under a rough + refine schedule); this class owns the cloud/odom sync, the
-// timer that re-registers and rebroadcasts map -> local_frame, the motion
-// gate, and the four ways a guess reaches it (relocalize, initialpose, the
-// INI's [initial_pose], and auto_localize's global search -- the one that
-// needs no pose from anyone; localizers/global_localizer.* does the search).
-// reset_odometry (2026-10) is the fifth, and the only one that also changes
-// the odometry under it: it zeroes Point-LIO and carries the map pose across.
+// The ROS shell around the two-stage GICP relocalizer: the cloud + odom sync,
+// the timer that registers and broadcasts map -> local_frame, and the ways a
+// guess arrives (relocalize, initialpose, the boot pose, auto_localize,
+// reset_odometry). The registration and every rule the timer applies are in
+// localizers/, ROS-free and tested; the README has the design and its history.
 //
-// Ported into the workspace from SyncAI-Fast-LIO2's `localizer` package in
-// 2026-09, the last node in that fork, with the ROS surface unchanged: node
-// name `localizer_node`, namespace /<robot_id> (set by the launch), services
-// `relocalize` / `relocalize_check`, topics `initialpose` (in) and `map_cloud`
-// (out, latched), TF map -> local_frame where local_frame is adopted from the
-// first odom message. The service types were already syncai_common's.
-//
-// THE NAMESPACE IS /<robot_id>, NOT /<robot_id>/localizer. Every doc used to
-// say the latter (the fork's own README, the workspace CLAUDE.md, the srv
-// comments in SyncAI-Robot-Interface, the rviz config) because the launch
-// once set it, but fork commit 3f5f01b (2026-07-29) dropped the `/localizer`
-// segment, and the backend has been calling the bare `relocalize` /
-// `relocalize_check` and publishing the bare `initialpose` in the robot's
-// namespace ever since -- its map gateway records that writing
-// `localizer/relocalize` cost it a stack_not_ready refusal against a healthy
-// stack. So the resolved names are /<robot_id>/relocalize,
-// /<robot_id>/relocalize_check, /<robot_id>/initialpose, /<robot_id>/map_cloud
-// and the node is /<robot_id>/localizer_node. auto_localize (2026-10, the
-// kidnap recovery) followed the same rule: /<robot_id>/auto_localize, and so
-// did reset_odometry: /<robot_id>/reset_odometry. The port keeps that, because
-// moving the namespace is a cross-repository change the backend would have
-// to follow; the docs were corrected instead.
+// The node runs in /<robot_id>, NOT /<robot_id>/localizer: the backend calls
+// the bare relocalize / relocalize_check / auto_localize / reset_odometry and
+// publishes the bare initialpose there. Moving it is a cross-repository change
+// (README, "The namespace is the bare robot_id").
 
 #include <geometry_msgs/msg/pose_with_covariance_stamped.hpp>
 #include <message_filters/subscriber.h>
@@ -76,233 +54,103 @@
 namespace syncai_localizer
 {
 
+// Every parameter, declared with these values as its defaults (loadParameters): a key missing
+// from the params file keeps the value here, so each repeats the production value. The README's
+// "Parameters" table has each one, and its sections the measurements behind it.
 struct NodeConfig
 {
-  // Absolute names into pointlio's namespace, set as parameters rather than
-  // remapped: they are the contract with syncai_pointlio/launch/pointlio.launch.py
-  // and the launch here overrides both with the robot_id prefix. The values
-  // below are only the fallback for running the node bare.
+  // Absolute names in pointlio's namespace, which a relative name from /<robot_id> cannot
+  // reach: the launch sets them to /<robot_id>/pointlio/..., the contract with
+  // pointlio.launch.py. These values are only for running the node bare.
   std::string cloud_topic = "/pointlio/body_cloud";
   std::string odom_topic = "/pointlio/lio_odom";
   std::string map_frame = "map";
-  // Same value as the YAML since 2026-10 (it said "lidar" here and
-  // "pointlio_odom" there): the 10 ms timer broadcasts map -> local_frame
-  // before the first odom message replaces it with that message's frame_id,
-  // and a bare run with no params file used to put an unprefixed "lidar" on
-  // TF for that window.
+  // Replaced by the first odom message's frame_id; broadcast until then, so the launch sets it
+  // to the same <robot_id>/pointlio_odom.
   std::string local_frame = "pointlio_odom";
-  // The [map] pcd from system.ini, passed in by the launch file as a parameter override.
-  // initialpose uses it to loadMap automatically when no map is loaded yet (the localizer was
-  // restarted and no relocalize has run since); an empty string means it is not set, in which
-  // case initialpose can only be used after a relocalize.
+  // The [map] pcd from the INI, or "" for no map (the node then broadcasts the identity
+  // offset and waits for relocalize).
   std::string map_path = "";
-  // The [initial_pose] from system.ini: the robot's known start pose at boot (map frame). When
-  // set, it is applied once as the ICP initial guess as soon as the first odom arrives, which is
-  // equivalent to an automatic relocalize with no manual service call.
-  // Only x / y / yaw: z / roll / pitch are always taken from the current estimate, for the
-  // reasons given at applyPlanarGuess -- except when the launch filled it in from the last
-  // pose file (last_pose_store.h), which knows the storey: then initial_pose_ground_z is the
-  // ground under the robot and use_ground_z is true, exactly as an initialpose with a marked
-  // z. The INI's [initial_pose] never sets it.
+
+  // The boot guess: the last pose file when it is for this map, else the INI's
+  // [initial_pose]. x / y / yaw only, roll / pitch from the current estimate (see
+  // applyPlanarGuess); a z only from the file, which knows the storey.
   bool set_initial_pose = false;
   double initial_pose_x = 0.0;
   double initial_pose_y = 0.0;
   double initial_pose_yaw = 0.0;
   bool initial_pose_use_ground_z = false;
   double initial_pose_ground_z = 0.0;
-  // The last pose file (localizers/last_pose_store.h): every trusted registration is a
-  // candidate, written at most every last_pose_save_interval seconds and only once the robot
-  // has moved last_pose_min_move metres or turned last_pose_min_rot radians since the last
-  // write, so a parked robot does not rewrite the eMMC every few seconds. "" = off; the launch
-  // sets it to <workspace>/config/state/<robot_id>/last_pose.json.
+
+  // The last pose file (localizers/last_pose_store.h; "" = off): written at most every
+  // save_interval, only after min_move / min_rot of motion, only while the health log reads
+  // OK and not within after_lost_sec of a LOST -- a diverging Point-LIO passes the speed test
+  // alone and once wrote a pose a metre off (README, "The last pose file").
   std::string last_pose_file = "";
   double last_pose_save_interval = 5.0;
   double last_pose_min_move = 0.05;
   double last_pose_min_rot = 0.035;
-  // ... and only while the health log reads OK, and not within this many seconds of the last
-  // round it judged LOST (2026-11-04). A trusted round is only a round whose odometry moved
-  // slower than max_lio_speed (3 m/s), and a Point-LIO swinging +-5 m on the dock at under
-  // 1 m/s passes that: robot01 wrote (-8.69, -4.52) for a dock at (-9.85, -4.55) mid-
-  // divergence on 2026-11-04 (14:54:25, 33 s after LOST at 14:53:52), and 0.3 m off on
-  // 2026-11-03 (04:54:46, 59 s after LOST). Both LOSTs came from Point-LIO's speed, and a
-  // diverging Point-LIO goes on oscillating between them, so the hold outlasts the gaps:
-  // the file keeps the last pose from before, which is where the robot was before it went
-  // wrong. A reset_odometry does not clear the hold; it only delays the next write.
   double last_pose_after_lost_sec = 300.0;
-  // Height of the lidar (Point-LIO's body frame) above the feet, metres. An initialpose that
-  // gives a z gives the ground's height, and this raises it to the body's. The controller's
-  // and the planner's `lidar_height` are the same number; keep the three equal.
+
+  // Lidar (Point-LIO's body) above the feet, m: a ground z plus this is the body's. The
+  // controller's and the planner's lidar_height are the same number; keep the three equal.
   double lidar_height = 0.481;
-  // Ceiling on re-registration. The YAML's 5.0 (since 2026-08-28; the
-  // measurements are there) is repeated here since 2026-10 so a missing key
-  // degrades to the production value, not to the 1 Hz that produced
-  // staircase corrections.
+  // A ceiling on registration, not a schedule. 1 Hz gave staircase corrections, and a round
+  // (30-50 ms) must fit in the period with Point-LIO on the same CPU.
   double update_hz = 5.0;
 
-  // Motion gate. update_hz is a *ceiling* on re-registration, not a schedule:
-  // below these thresholds the odom pose has not moved enough to justify a new
-  // scan match, so the previous offset is rebroadcast and GICP is skipped
-  // entirely. For a parked robot the correct correction is a constant, and
-  // re-solving it 5 times a second only resamples GICP's own noise floor
-  // (measured on robot01 2026-09-21: 8.9 mm median / 24.9 mm max per update,
-  // 193 of 241 updates > 5 mm, while Point-LIO itself moved 0.87 mm/frame).
+  // The motion gate (README, "The motion gate"): below these the offset is rebroadcast and
+  // GICP skipped; max_update_interval re-registers a parked robot anyway, blended in at
+  // static_blend_alpha (1.0 = no blend). The failure direction must stay "jitter partly
+  // suppressed", never "frozen on a stale pose".
   double min_update_trans = 0.05;
   double min_update_rot = 0.02;
-  // Backstop: re-register this often even when parked, so a slow true drift is
-  // still corrected. Kept short on purpose — the failure direction we want is
-  // "jitter only partly suppressed", never "frozen on a stale pose".
   double max_update_interval = 2.0;
-  // EMA weight applied to a backstop refresh (a re-registration that the motion
-  // gate would otherwise have skipped). Motion-triggered updates always use 1.0,
-  // so driving is bit-for-bit unchanged and picks up no lag. 1.0 here disables
-  // blending and leaves only the gate.
   double static_blend_alpha = 0.1;
-  // After a relocalize / initial-pose guess, register at full rate and full
-  // alpha for this long. A relocalize returning success is a receipt, not a
-  // result: the pose converges over the following rounds. Gating right after
-  // the first successful align would leave a parked robot refining at one
-  // alpha=0.1 step per max_update_interval, i.e. tens of seconds to converge.
+  // Full rate and full weight this long after a guess: a relocalize's pose converges over the
+  // rounds that follow, and the gate would stretch that to tens of seconds.
   double post_reloc_settle = 3.0;
 
-  // Source window of the tracking loop (2026-10): the newest this many
-  // synchronised body clouds, composed through their odom poses into the
-  // newest scan's body frame and registered as one cloud (the same
-  // accumulation auto_localize has always done over accum_scans, only
-  // shorter). A single filter_num-6 MID360 scan is ~3k points on a
-  // non-repetitive pattern -- sparse enough that the rough stage dithers and a
-  // parked robot's solution resamples GICP's noise floor every round (the
-  // motion gate above exists for that). Three scans is ~0.3 s; Point-LIO's
-  // drift over that is well under a centimetre and each scan is already
-  // de-skewed to its end. 1 is the single-scan behaviour this node had until
-  // 2026-10. The cost is in the refine stage's source size; the `refine:` log
-  // line carries the round's ms.
+  // Scans composed into one source cloud per round (README, "The source window"). Its cost is
+  // in the refine stage; the `refine:` log line has the round's ms. 1 = a single scan.
   int track_accum_scans = 3;
-  // Refine-stage inlier ratio (inliers / voxelised source points) below which
-  // a converged round is dropped anyway. 0 disables it, and it ships disabled:
-  // the ratio is logged on every round (`loc: ... inl=`) and the value is to
-  // be set from data of a site this was NOT mapped from, the same rule the
-  // fitness thresholds follow (params/localizer_params.yaml).
+  // Refine inlier ratio below which a converged round is dropped. Off until set from a site
+  // the map was not made from; every round logs it (`loc: ... inl=`).
   std::optional<double> min_inlier_ratio;  // <= 0 in the params (the default): nullopt, off
-  // A guess from relocalize / initialpose / the INI's [initial_pose] that the
-  // timer has not converged on within this long is withdrawn, and the timer
-  // goes back to its previous offset + odometry. Until 2026-10 such a guess
-  // was retried every round forever, with the TF frozen on the old offset
-  // meanwhile (a flat guess on the tilted mount is the classic case, see
-  // applyPlanarGuess); only auto_localize / reset_odometry withdrew theirs.
-  // Those two still own their guesses and their own deadlines
-  // (handOverAndAwait), this timeout does not touch them. <= 0 keeps the old
-  // behaviour.
+  // A guess from relocalize / initialpose / the boot pose not converged on within this is
+  // withdrawn; auto_localize and reset_odometry own theirs (README, "Guess timeout").
   std::optional<double> guess_timeout_sec{10.0};  // <= 0 in the params: nullopt, off
-  // Back-off while lost (2026-10-28). A round whose align() does not converge
-  // leaves last_reg where it was, so the motion gate never holds a lost
-  // robot back: the timer retries at update_hz for as long as it stays lost,
-  // and every one of those rounds runs the rough stage to its iteration cap.
-  // On robot01 on 2026-10-28 that was ~1.2 cores for 750+ rounds on a CPU
-  // already ~90 % busy, and Point-LIO, which began falling behind ~30 s after
-  // the localizer lost track, never caught up (syncai_pointlio's
-  // max_lidar_backlog has that half). After lost_backoff_after_rounds
-  // consecutive rounds that did not converge, a round with no guess pending
-  // and outside a settle window runs at most every lost_backoff_interval
-  // seconds, until one converges. A pending guess (relocalize, initialpose,
-  // the INI, auto_localize, reset_odometry) and its settle window always run
-  // at update_hz: those are the ways out, and auto_localize / reset_odometry
-  // have deadlines. 25 rounds is 5 s at 5 Hz, well past the longest
-  // non-converged streak of a robot that was tracking (10 rounds on the dp1f
-  // replay, and that with the old rough eps -- see the README's "Gotchas").
-  // An interval <= 0 disables it.
+  // After this many rounds in a row that did not converge, a tracking round runs only every
+  // interval: each such round runs the rough stage to its cap on Point-LIO's CPU (README,
+  // "Back-off while lost"). A guess always runs at update_hz.
   int lost_backoff_after_rounds = 25;
   double lost_backoff_interval = 1.0;
-  // The 10 ms timer used to send map -> local_frame on every tick, ~100 Hz on
-  // /tf, although the stamp is the last scan's (10 Hz) and the offset moves
-  // at most update_hz: nine messages in ten repeated the one before, and
-  // every /tf subscriber in the domain (both costmaps, the planner, the
-  // controller, lio_bridge, robot_state) paid to deserialise and
-  // drop each one (2026-11, CPU load). sendBroadCastTF now skips a transform
-  // whose stamp AND offset both equal the last one sent -- the stamp alone is
-  // not enough, a round that registers against the scan already broadcast
-  // updates the offset under the same stamp -- and resends it anyway after
-  // tf_keepalive_sec, so a node that joins while the robot stands with no
-  // scans arriving (Point-LIO down or resetting, no map frame otherwise)
-  // still receives one; tf2 keeps nothing for a late joiner on /tf. <= 0
-  // sends every tick, the old behaviour.
+  // An unchanged stamp + offset is not sent again on /tf until this has passed: every /tf
+  // subscriber in the domain pays for each message, and tf2 keeps nothing for a late joiner.
   std::optional<double> tf_keepalive_sec{1.0};  // <= 0 in the params: nullopt, off
-  // Per-direction use of a registration result: GICP's correction is taken
-  // only along the directions its Hessian says the scan constrained, the rest
-  // stays with odometry. localizers/localizability.h has the whole argument;
-  // the thresholds are first guesses to be set from the `loc:` log lines.
+  // Which directions a round may correct (localizers/localizability.h).
   LocalizabilityConfig localizability;
-  // Jump gate: a registration whose map-frame body pose is further from the
-  // last ACCEPTED one than the robot could have moved meanwhile is dropped
-  // (the TF coasts on odometry for that round). The reference is the last
-  // accepted body pose, deliberately NOT the odometry prediction: when
-  // Point-LIO diverges the prediction is garbage while GICP's result is right,
-  // and the offset absorbing that jump is exactly what kept the TF correct on
-  // robot01 on 2026-10-13 -- a gate against the prediction would have thrown
-  // the correct rounds away. What this catches is the other case: the solution
-  // landing in a different basin (the west-end corner's two solutions), or a
-  // round that converged on the wrong structure. The robot tops out at 0.6
-  // m/s; 1.5 leaves room for the gait's lurch and the 0.2 s floor on dt.
+  // The jump gate (localizers/round_gates.h, README "The jump gate"). Against the last
+  // accepted pose, never the odometry prediction, which is garbage when Point-LIO diverges.
   bool jump_gate_enabled = true;
   double max_jump_speed = 1.5;      // m/s
   double max_jump_rot_speed = 1.5;  // rad/s
-  // After this many consecutive rejections the next round is accepted
-  // regardless: by then it is the reference that is suspect, not the new
-  // solution. The gate must never freeze the TF on a wrong basin for good --
-  // the failure direction this node has always chosen is "jitter partly
-  // suppressed", never "frozen on a stale pose".
   int jump_reject_max_streak = 5;
 
-  // reset_odometry. The service name is relative, so from this node's
-  // /<robot_id> namespace it resolves to pointlio's /<robot_id>/pointlio/reset.
+  // reset_odometry (README, "reset_odometry"). The service name is relative, so it resolves
+  // to /<robot_id>/pointlio/reset.
   std::string lio_reset_service = "pointlio/reset";
-  // How long to wait for pointlio's reset response (it swaps the builder and
-  // frees the old local map -- well under a second normally).
   double lio_reset_timeout_sec = 2.0;
-  // How long to wait for the first odometry of the new run: pointlio re-runs
-  // its static IMU init (imu_init_num samples at 200 Hz) and publishes nothing
-  // until it is done.
+  // Point-LIO re-runs its static IMU init and publishes nothing until it is done.
   double wait_lio_timeout_sec = 10.0;
-  // How long the timer gets to register against the seeded pose.
   double converge_timeout_sec = 5.0;
-  // A registration only becomes the seed for a later reset_odometry when the
-  // odometry it was chained to moved slower than this since the previous one.
-  // A diverged Point-LIO reports 10-10^4 m/s (robot01 2026-10-13); the robot
-  // tops out at 0.6. Generous on purpose: this only decides what is
-  // remembered, never what is broadcast.
+  // A registration seeds a later reset_odometry only when its odometry moved slower than
+  // this. It decides what is remembered, never what is broadcast; health_max_lio_speed is the
+  // stricter test the last pose file adds (README, "reset_odometry").
   double max_lio_speed = 3.0;
 
-  // The health log (2026-10-30, after robot01's Point-LIO diverged on the
-  // dock and the node said so in one throttled line before going quiet). One
-  // state for the whole node -- NO_MAP, NO_ODOM, RESETTING, LOCALIZING,
-  // UNLOCALIZED, LOST, DEGRADED, OK -- logged on every change with the
-  // numbers that decided it, and a `loc health:` summary every
-  // health_summary_period seconds, so `grep 'loc health'` reads as the
-  // node's timeline. Log only: nothing here changes what is broadcast, and
-  // relocalize_check keeps its meaning. Every threshold is a first guess
-  // from that incident's localizer log (corrections at walking pace: ~1.2 cm
-  // mean, 4-6 cm max overnight; 7.6 cm mean, 35 cm max in the round that
-  // diverged).
-  //  - health_window: the rounds and LIO speeds the state is judged on.
-  //  - health_max_lio_speed: LOST when Point-LIO's own position moves faster
-  //    than this between two scans. Checked on every synchronised pair, not
-  //    only on accepted rounds as max_lio_speed is, because once the rounds
-  //    stop converging that check never runs again. The robot tops out at
-  //    0.8 m/s; a diverging Point-LIO reads 1.3-2.4 m/s minutes before it
-  //    reads 10^4.
-  //  - health_degraded_mean_corr / _max_corr: DEGRADED when the correction
-  //    of the window's tracking rounds (GICP's pose against the odometry
-  //    prediction, before the localizability projection: the `loc:` line's
-  //    first dt) is larger than this on average / at its largest.
-  //  - health_degraded_rejects: DEGRADED at this many rounds in the window
-  //    that did not converge or were dropped (low inliers, degenerate, jump
-  //    gate).
-  //  - health_odom_timeout: NO_ODOM when no synchronised pair arrived for
-  //    this long (wall clock).
-  //  - health_recover_sec: a better state is taken only once it has held
-  //    this long; a worse one at once. Without it a window edge flips OK /
-  //    DEGRADED every round.
-  // health_summary_period <= 0 turns the summary off; transitions are always
-  // logged.
+  // The health log (localizers/health_judge.h, README "The health log"). Log only: nothing
+  // here changes what is broadcast. Every threshold is a first guess from one incident.
   std::optional<double> health_summary_period{10.0};  // <= 0 in the params: nullopt, off
   double health_window = 10.0;
   double health_max_lio_speed = 1.5;
