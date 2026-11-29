@@ -28,25 +28,23 @@ constexpr std::size_t kInitialPoseZVarianceIndex = 2 * 6 + 2;
 
 // Compose several synchronised scans into one cloud in a common frame: each
 // record's points go through its own odom pose (localmap_T_body) and then
-// through dst_T_localmap = (R_dst_local, t_dst_local). Two callers: the global
+// through `dst_local` (dst_T_localmap). Two callers: the global
 // search puts auto_loc.accum_scans scans into the newest scan's gravity-level,
 // yaw-zero frame, and the tracking loop puts track_accum_scans scans into the
 // newest scan's body frame, so the registration still answers map_T_body of
 // that scan. The clouds are never mutated after syncCB allocates them, so the
 // records can be copied out of recent_scans by pointer and read here without
 // the lock.
-CloudType::Ptr accumulateScans(
-  const std::vector<ScanRecord> & scans, const M3D & R_dst_local, const V3D & t_dst_local)
+CloudType::Ptr accumulateScans(const std::vector<ScanRecord> & scans, const Pose3 & dst_local)
 {
   CloudType::Ptr out = std::make_shared<CloudType>();
   std::size_t total = 0;
   for (const ScanRecord & rec : scans) total += rec.cloud->size();
   out->reserve(total);
   for (const ScanRecord & rec : scans) {
-    const M3D R = R_dst_local * rec.r;
-    const V3D t = R_dst_local * rec.t + t_dst_local;
+    const Pose3 dst_body = dst_local * rec.odom;
     for (const PointType & p : *rec.cloud) {
-      const V3D q = R * V3D(p.x, p.y, p.z) + t;
+      const V3D q = dst_body.r * V3D(p.x, p.y, p.z) + dst_body.t;
       PointType o = p;
       o.x = static_cast<float>(q.x());
       o.y = static_cast<float>(q.y());
@@ -472,7 +470,7 @@ void LocalizerNode::timerCB()
     }
   }
 
-  // reset_odometry owns last_offset_* while Point-LIO restarts: keep the TF
+  // reset_odometry owns last_offset while Point-LIO restarts: keep the TF
   // alive (under message_mutex, which the service writes the offset under)
   // and register nothing -- the odometry is either the diverged old run or
   // not there yet.
@@ -537,29 +535,23 @@ void LocalizerNode::timerCB()
   // never mutates one), so the lock is held for no real work. The
   // accumulation and setInput() stay on the align path -- they are the
   // expensive part and a gated tick must not pay for them.
-  M3D current_local_r;
-  V3D current_local_t;
+  Pose3 current_local;
   builtin_interfaces::msg::Time current_time;
   uint64_t reset_epoch = 0;
   std::vector<ScanRecord> window;
   {
     std::lock_guard<std::mutex> lock(m_state.message_mutex);
     reset_epoch = m_state.reset_epoch;
-    current_local_r = m_state.last_r;
-    current_local_t = m_state.last_t;
+    current_local = m_state.last_odom;
     current_time = m_state.last_message_time;
-    if (!service_pending) {
-      initial_guess.block<3, 3>(0, 0) = (m_state.last_offset_r * m_state.last_r).cast<float>();
-      initial_guess.block<3, 1>(0, 3) =
-        (m_state.last_offset_r * m_state.last_t + m_state.last_offset_t).cast<float>();
-    }
+    if (!service_pending) initial_guess = (m_state.last_offset * m_state.last_odom).toM4F();
     // The newest track_accum_scans records; the newest one is the scan
-    // last_cloud / last_r / last_t came from (syncCB writes them together).
+    // last_cloud / last_odom came from (syncCB writes them together).
     const std::size_t want = static_cast<std::size_t>(m_config.track_accum_scans);
     const std::size_t n = std::min(want, m_state.recent_scans.size());
     window.assign(
       m_state.recent_scans.end() - static_cast<std::ptrdiff_t>(n), m_state.recent_scans.end());
-    if (window.empty()) window.push_back({m_state.last_cloud, m_state.last_r, m_state.last_t});
+    if (window.empty()) window.push_back({m_state.last_cloud, m_state.last_odom});
   }
 
   // A relocalize (or the config initial pose, which reaches us the same way)
@@ -597,10 +589,8 @@ void LocalizerNode::timerCB()
 
   double alpha = 1.0;
   if (!service_pending && !settling) {
-    const double moved_trans = (current_local_t - m_state.last_reg_t).norm();
-    // Rotation angle of last_reg_r -> current_local_r, via the trace.
-    const M3D dr = current_local_r * m_state.last_reg_r.transpose();
-    const double moved_rot = std::acos(std::clamp((dr.trace() - 1.0) * 0.5, -1.0, 1.0));
+    const double moved_trans = (current_local.t - m_state.last_reg_odom.t).norm();
+    const double moved_rot = rotationAngle(current_local.r, m_state.last_reg_odom.r);
     const bool moved =
       moved_trans > m_config.min_update_trans || moved_rot > m_config.min_update_rot;
     const bool stale = (now - m_state.last_reg_time).seconds() > m_config.max_update_interval;
@@ -619,9 +609,7 @@ void LocalizerNode::timerCB()
   // is -- the single-scan path this node had until 2026-10, bit for bit.
   CloudType::Ptr source = window.back().cloud;
   if (window.size() > 1) {
-    const ScanRecord & ref = window.back();
-    const M3D body_local_r = ref.r.transpose();
-    source = accumulateScans(window, body_local_r, -(body_local_r * ref.t));
+    source = accumulateScans(window, window.back().odom.inverse());
   }
   m_localizer->setInput(source);
 
@@ -678,16 +666,11 @@ void LocalizerNode::timerCB()
   }
   m_state.not_converged_streak = 0;
 
-  M3D map_body_r = initial_guess.block<3, 3>(0, 0).cast<double>();
-  V3D map_body_t = initial_guess.block<3, 1>(0, 3).cast<double>();
-  {
-    // The GICP solution is a float 4x4 at the end of a chain of float products
-    // (the offset's own re-orthonormalisation below has the full story); pull
-    // it back onto SO(3) before it goes into any more products.
-    Eigen::Quaterniond q(map_body_r);
-    q.normalize();
-    map_body_r = q.toRotationMatrix();
-  }
+  // The GICP solution is a float 4x4 at the end of a chain of float products
+  // (the offset's own re-orthonormalisation below has the full story); pull
+  // it back onto SO(3) before it goes into any more products.
+  Pose3 map_body = Pose3::fromM4F(initial_guess);
+  map_body.r = normalizedRotation(map_body.r);
 
   const double inlier_ratio = info.inlierRatio();
   if (m_config.min_inlier_ratio > 0.0 && inlier_ratio < m_config.min_inlier_ratio) {
@@ -710,7 +693,7 @@ void LocalizerNode::timerCB()
   // has no prediction to project against. The analysis still runs and is
   // logged in those cases.
   const Localizability loc =
-    analyzeLocalizability(info.H, map_body_r, info.num_inliers, m_config.localizability);
+    analyzeLocalizability(info.H, map_body.r, info.num_inliers, m_config.localizability);
   const bool projectable = !service_pending && !settling && m_state.has_reg;
   double dt_raw = 0.0, dt_proj = 0.0, dr_raw = 0.0, dr_proj = 0.0;
   if (projectable) {
@@ -730,11 +713,10 @@ void LocalizerNode::timerCB()
     }
     // The prediction is a float chain too (offset x odom, cast); normalise it
     // the same way before taking a difference against it.
-    const M3D pred_r_raw = pred.block<3, 3>(0, 0).cast<double>();
-    const M3D pred_r = Eigen::Quaterniond(pred_r_raw).normalized().toRotationMatrix();
+    const M3D pred_r = normalizedRotation(pred.block<3, 3>(0, 0).cast<double>());
     const V3D pred_t = pred.block<3, 1>(0, 3).cast<double>();
-    const V3D dt = map_body_t - pred_t;
-    const M3D dR_raw = map_body_r * pred_r.transpose();
+    const V3D dt = map_body.t - pred_t;
+    const M3D dR_raw = map_body.r * pred_r.transpose();
     const Eigen::AngleAxisd aa(dR_raw);
     const V3D dtheta = aa.axis() * aa.angle();
     const V3D dt_p = projectTranslation(loc, dt, m_config.localizability);
@@ -746,8 +728,8 @@ void LocalizerNode::timerCB()
     if ((dt_p - dt).norm() > 1e-9 || (dtheta_p - dtheta).norm() > 1e-9) {
       ++m_state.rounds_projected;
     }
-    map_body_t = pred_t + dt_p;
-    map_body_r =
+    map_body.t = pred_t + dt_p;
+    map_body.r =
       (dr_proj > 1e-12 ? Eigen::AngleAxisd(dr_proj, dtheta_p / dr_proj).toRotationMatrix()
                        : M3D::Identity()) *
       pred_r;
@@ -782,9 +764,8 @@ void LocalizerNode::timerCB()
   if (
     m_config.jump_gate_enabled && m_state.has_reg && !service_pending && !settling && !skip_speed) {
     const double dt_s = std::max(scan_dt, 0.2);
-    const double jump_t = (map_body_t - m_state.last_reg_map_body_t).norm();
-    const M3D dr = map_body_r * m_state.last_reg_map_body_r.transpose();
-    const double jump_r = std::acos(std::clamp((dr.trace() - 1.0) * 0.5, -1.0, 1.0));
+    const double jump_t = (map_body.t - m_state.last_reg_map_body.t).norm();
+    const double jump_r = rotationAngle(map_body.r, m_state.last_reg_map_body.r);
     if (jump_t > m_config.max_jump_speed * dt_s || jump_r > m_config.max_jump_rot_speed * dt_s) {
       ++m_state.jump_reject_streak;
       if (m_state.jump_reject_streak <= m_config.jump_reject_max_streak) {
@@ -817,22 +798,22 @@ void LocalizerNode::timerCB()
   // displacement). Pull it back to a valid rotation. The blending path adds one more product
   // to the chain, which makes this step more important there; slerp itself returns a unit
   // quaternion.
-  const M3D raw_offset_r = map_body_r * current_local_r.transpose();
+  const M3D raw_offset_r = map_body.r * current_local.r.transpose();
   Eigen::Quaterniond cand_q(raw_offset_r);
   cand_q.normalize();
   M3D cand_r = cand_q.toRotationMatrix();
   // Use the same orthonormalized rotation for the translation so rotation and translation
   // stay consistent.
-  V3D cand_t = -cand_r * current_local_t + map_body_t;
+  V3D cand_t = -cand_r * current_local.t + map_body.t;
 
   // Build the candidate in locals and blend afterwards: writing
-  // last_offset_r first and then deriving last_offset_t from it (as this
+  // last_offset.r first and then deriving last_offset.t from it (as this
   // used to) would mix a blended rotation into an unblended translation.
   // Eigen's slerp picks the short arc itself, so no sign fix-up is needed.
   if (alpha < 1.0 && m_state.has_reg) {
-    cand_q = Eigen::Quaterniond(m_state.last_offset_r).slerp(alpha, cand_q);
+    cand_q = Eigen::Quaterniond(m_state.last_offset.r).slerp(alpha, cand_q);
     cand_r = cand_q.toRotationMatrix();
-    cand_t = (1.0 - alpha) * m_state.last_offset_t + alpha * cand_t;
+    cand_t = (1.0 - alpha) * m_state.last_offset.t + alpha * cand_t;
   }
   {
     // Locked since reset_odometry: the services' thread now reads the
@@ -843,8 +824,8 @@ void LocalizerNode::timerCB()
     // in the old odometry, and the service may already have written the
     // new run's seed. Drop the round rather than overwrite it.
     if (m_state.reset_epoch != reset_epoch) return;
-    m_state.last_offset_r = cand_r;
-    m_state.last_offset_t = cand_t;
+    m_state.last_offset.r = cand_r;
+    m_state.last_offset.t = cand_t;
   }
 
   // Is this registration worth remembering as reset_odometry's seed? Only
@@ -858,26 +839,24 @@ void LocalizerNode::timerCB()
   if (m_state.has_reg && !service_pending && !skip_speed) {
     // Same scan-stamp interval as the jump gate, for the same reason.
     const double dt = std::max(scan_dt, 0.05);
-    const double speed = (current_local_t - m_state.last_reg_t).norm() / dt;
+    const double speed = (current_local.t - m_state.last_reg_odom.t).norm() / dt;
     if (speed > m_config.max_lio_speed) {
       trusted = false;
       RCLCPP_WARN_THROTTLE(
         this->get_logger(), *this->get_clock(), 1000,
         "LIO moved %.2f m in %.2f s (%.1f m/s > reset_odom.max_lio_speed %.1f): Point-LIO may "
         "be diverging; this registration will not seed reset_odometry",
-        (current_local_t - m_state.last_reg_t).norm(), dt, speed, m_config.max_lio_speed);
+        (current_local.t - m_state.last_reg_odom.t).norm(), dt, speed, m_config.max_lio_speed);
     }
   }
 
-  m_state.last_reg_r = current_local_r;
-  m_state.last_reg_t = current_local_t;
+  m_state.last_reg_odom = current_local;
   m_state.last_reg_time = now;
   m_state.last_reg_stamp = rclcpp::Time(current_time).seconds();
   m_state.has_reg = true;
   // The jump gate's reference: the projected solution, before the backstop
   // blend, which is a filter on the broadcast and not a measurement.
-  m_state.last_reg_map_body_r = map_body_r;
-  m_state.last_reg_map_body_t = map_body_t;
+  m_state.last_reg_map_body = map_body;
   ++m_state.rounds_accepted;
   // The correction is only measured on a projectable round (dt_raw / dr_raw
   // above); a guess or settle round's is a discontinuity by design.
@@ -892,8 +871,7 @@ void LocalizerNode::timerCB()
   if (trusted) {
     std::lock_guard<std::mutex> lock(m_state.service_mutex);
     m_state.has_good = true;
-    m_state.good_map_body_r = cand_r * current_local_r;
-    m_state.good_map_body_t = cand_r * current_local_t + cand_t;
+    m_state.good_map_body = Pose3{cand_r, cand_t} * current_local;
   }
   // `pred` is the guess this round started from when it had one; one queued
   // since has not been registered against and is left for the next round.
@@ -998,8 +976,8 @@ void LocalizerNode::maybeSaveLastPose(const rclcpp::Time & now, const std::strin
   if (!estimate.established) return;
   {
     std::lock_guard<std::mutex> lock(m_state.service_mutex);
-    t = m_state.good_map_body_t;
-    yaw = std::atan2(m_state.good_map_body_r(1, 0), m_state.good_map_body_r(0, 0));
+    t = m_state.good_map_body.t;
+    yaw = m_state.good_map_body.yaw();
   }
   if (m_state.last_pose_saved) {
     const double moved = (t - m_state.last_pose_saved_t).head<2>().norm();
@@ -1327,9 +1305,7 @@ void LocalizerNode::updateHealth(double now)
     return;
   }
   m_state.last_health_summary = now;
-  M3D pose_r;
-  V3D pose_t;
-  currentMapPose(pose_r, pose_t);
+  const Pose3 pose = currentMapPose();
   std::string text = strFormat(
     "loc health: %s for %.0f s | last %.0f s: %d accepted, %d not converged, %d low inliers, %d "
     "degenerate, %d jump rejected, %d guess",
@@ -1348,8 +1324,8 @@ void LocalizerNode::updateHealth(double now)
   if (received) text += strFormat(" | last pair %.1f s ago", now - last_pair);
   if (last_accepted >= 0.0) text += strFormat(", last accepted %.1f s ago", now - last_accepted);
   text += strFormat(
-    " | map '%s' pose (%.2f, %.2f, %.2f) yaw %.1f deg", map_name.c_str(), pose_t.x(), pose_t.y(),
-    pose_t.z(), std::atan2(pose_r(1, 0), pose_r(0, 0)) * 180.0 / M_PI);
+    " | map '%s' pose (%.2f, %.2f, %.2f) yaw %.1f deg", map_name.c_str(), pose.t.x(), pose.t.y(),
+    pose.t.z(), pose.yaw() * 180.0 / M_PI);
   if (!m_state.health_reason.empty()) text += " | " + m_state.health_reason;
   if (healthIsWarning(m_state.health)) {
     RCLCPP_WARN(this->get_logger(), "%s", text.c_str());
@@ -1388,11 +1364,11 @@ void LocalizerNode::syncCB(
 
   m_state.last_cloud = cloud;
 
-  m_state.last_r = Eigen::Quaterniond(
-                     odom_msg->pose.pose.orientation.w, odom_msg->pose.pose.orientation.x,
-                     odom_msg->pose.pose.orientation.y, odom_msg->pose.pose.orientation.z)
-                     .toRotationMatrix();
-  m_state.last_t = V3D(
+  m_state.last_odom.r = Eigen::Quaterniond(
+                          odom_msg->pose.pose.orientation.w, odom_msg->pose.pose.orientation.x,
+                          odom_msg->pose.pose.orientation.y, odom_msg->pose.pose.orientation.z)
+                          .toRotationMatrix();
+  m_state.last_odom.t = V3D(
     odom_msg->pose.pose.position.x, odom_msg->pose.pose.position.y, odom_msg->pose.pose.position.z);
   m_state.last_message_time = cloud_msg->header.stamp;
 
@@ -1406,7 +1382,8 @@ void LocalizerNode::syncCB(
   if (m_state.has_prev_odom) {
     const double dt = odom_stamp - m_state.prev_odom_stamp;
     if (dt > 1e-3 && dt < 1.0) {
-      m_state.lio_speeds.emplace_back(wall, (m_state.last_t - m_state.prev_odom_t).norm() / dt);
+      m_state.lio_speeds.emplace_back(
+        wall, (m_state.last_odom.t - m_state.prev_odom_t).norm() / dt);
     }
   }
   while (!m_state.lio_speeds.empty() &&
@@ -1414,11 +1391,11 @@ void LocalizerNode::syncCB(
     m_state.lio_speeds.pop_front();
   }
   m_state.has_prev_odom = true;
-  m_state.prev_odom_t = m_state.last_t;
+  m_state.prev_odom_t = m_state.last_odom.t;
   m_state.prev_odom_stamp = odom_stamp;
   m_state.last_pair_wall = wall;
 
-  m_state.recent_scans.push_back({cloud, m_state.last_r, m_state.last_t});
+  m_state.recent_scans.push_back({cloud, m_state.last_odom});
   // Sized for the longer of its two readers: auto_localize's search window
   // and the tracking round's source window (NodeConfig::track_accum_scans).
   const size_t keep =
@@ -1444,23 +1421,23 @@ void LocalizerNode::sendBroadCastTF(builtin_interfaces::msg::Time & time)
   const auto wall_now = std::chrono::steady_clock::now();
   if (
     m_config.tf_keepalive_sec > 0.0 && m_state.tf_sent && m_state.tf_sent_stamp == time &&
-    m_state.tf_sent_r == m_state.last_offset_r && m_state.tf_sent_t == m_state.last_offset_t &&
+    m_state.tf_sent_offset.r == m_state.last_offset.r &&
+    m_state.tf_sent_offset.t == m_state.last_offset.t &&
     std::chrono::duration<double>(wall_now - m_state.tf_sent_time).count() <
       m_config.tf_keepalive_sec) {
     return;
   }
   m_state.tf_sent = true;
   m_state.tf_sent_stamp = time;
-  m_state.tf_sent_r = m_state.last_offset_r;
-  m_state.tf_sent_t = m_state.last_offset_t;
+  m_state.tf_sent_offset = m_state.last_offset;
   m_state.tf_sent_time = wall_now;
 
   geometry_msgs::msg::TransformStamped transformStamped;
   transformStamped.header.frame_id = m_config.map_frame;
   transformStamped.child_frame_id = m_config.local_frame;
   transformStamped.header.stamp = time;
-  Eigen::Quaterniond q(m_state.last_offset_r);
-  V3D t = m_state.last_offset_t;
+  Eigen::Quaterniond q(m_state.last_offset.r);
+  V3D t = m_state.last_offset.t;
   transformStamped.transform.translation.x = t.x();
   transformStamped.transform.translation.y = t.y();
   transformStamped.transform.translation.z = t.z();
@@ -1574,8 +1551,7 @@ void LocalizerNode::initialPoseCB(
     ground_z = msg->pose.pose.position.z;
   }
   applyPlanarGuess(
-    msg->pose.pose.position.x, msg->pose.pose.position.y, std::atan2(msg_r(1, 0), msg_r(0, 0)),
-    "initialpose", ground_z);
+    msg->pose.pose.position.x, msg->pose.pose.position.y, yawOf(msg_r), "initialpose", ground_z);
 }
 
 // Build the ICP initial guess from a 2D start pose (x, y, yaw). Shared by two sources: the
@@ -1605,12 +1581,10 @@ void LocalizerNode::applyPlanarGuess(
   {
     std::lock_guard<std::mutex> lock(m_state.message_mutex);
     if (m_state.message_received) {
-      M3D cur_r = m_state.last_offset_r * m_state.last_r;
-      V3D cur_t = m_state.last_offset_r * m_state.last_t + m_state.last_offset_t;
-      double cur_yaw = std::atan2(cur_r(1, 0), cur_r(0, 0));
+      const Pose3 cur = m_state.last_offset * m_state.last_odom;
       // Keep the gravity tilt of the current pose and only turn the heading to the requested yaw.
-      guess_r = Eigen::AngleAxisd(yaw - cur_yaw, V3D::UnitZ()).toRotationMatrix() * cur_r;
-      guess_t.z() = cur_t.z();
+      guess_r = cur.withHeading(yaw).r;
+      guess_t.z() = cur.t.z();
     }
     // Early at boot, before any odom has arrived, there is no estimate to fill in from, so the
     // pure 2D pose is used (the config start pose waits for the first odom and never gets here).
@@ -1619,11 +1593,8 @@ void LocalizerNode::applyPlanarGuess(
     guess_t.z() = *ground_z + m_config.lidar_height;
   }
 
-  M4F guess = M4F::Identity();
-  guess.block<3, 3>(0, 0) = guess_r.cast<float>();
-  guess.block<3, 1>(0, 3) = guess_t.cast<float>();
   // Timed by the timer's guess_timeout_sec, unlike auto_localize's.
-  m_estimate.queue(guess, GuessOwner::kTimer);
+  m_estimate.queue(Pose3{guess_r, guess_t}.toM4F(), GuessOwner::kTimer);
   const char * filled_in = "roll/pitch/z from current estimate";
   if (ground_z) {
     filled_in = "z from the given ground, roll/pitch from current estimate";
@@ -1665,11 +1636,11 @@ bool LocalizerNode::globalSearch(
   // mount is carried in level_body_r and never searched. The odom poses
   // compensate any motion between the scans.
   const ScanRecord & ref = scans.back();
-  const double ref_yaw = std::atan2(ref.r(1, 0), ref.r(0, 0));
+  const double ref_yaw = ref.odom.yaw();
   const M3D level_local_r = Eigen::AngleAxisd(-ref_yaw, V3D::UnitZ()).toRotationMatrix();
-  const M3D level_body_r = level_local_r * ref.r;
+  const M3D level_body_r = level_local_r * ref.odom.r;
   const CloudType::Ptr accumulated =
-    accumulateScans(scans, level_local_r, -(level_local_r * ref.t));
+    accumulateScans(scans, Pose3{level_local_r, -(level_local_r * ref.odom.t)});
   RCLCPP_INFO(
     this->get_logger(), "global search: %zu scans, %zu points, %zu candidate positions",
     scans.size(), accumulated->size(), positions.size());
@@ -1679,8 +1650,8 @@ bool LocalizerNode::globalSearch(
 
   // map_T_body at the reference scan = map_T_level * level_T_body.
   const M3D map_level_r = out.found.pose.block<3, 3>(0, 0).cast<double>();
-  out.map_body_r = map_level_r * level_body_r;
-  out.map_body_t = out.found.pose.block<3, 1>(0, 3).cast<double>();
+  out.map_body.r = map_level_r * level_body_r;
+  out.map_body.t = out.found.pose.block<3, 1>(0, 3).cast<double>();
   if (!out.found.success) {
     error = out.found.message;
     return false;
@@ -1689,12 +1660,9 @@ bool LocalizerNode::globalSearch(
   // Hand over as map_T_localmap, then re-apply it to the newest odom pose: the
   // search took seconds and the robot may have moved since the reference
   // scan.
-  const M3D offset_r = out.map_body_r * ref.r.transpose();
-  const V3D offset_t = out.map_body_t - offset_r * ref.t;
+  const Pose3 offset = offsetFor(out.map_body, ref.odom);
   std::lock_guard<std::mutex> lock(m_state.message_mutex);
-  out.guess.setIdentity();
-  out.guess.block<3, 3>(0, 0) = (offset_r * m_state.last_r).cast<float>();
-  out.guess.block<3, 1>(0, 3) = (offset_r * m_state.last_t + offset_t).cast<float>();
+  out.guess = (offset * m_state.last_odom).toM4F();
   return true;
 }
 
@@ -1711,7 +1679,7 @@ Convergence LocalizerNode::handOverAndAwait(const M4F & guess, double timeout_se
   // converge on is retried by it every round, forever -- relocalize and
   // initialpose have exactly that failure mode, and nothing ever withdraws
   // their guess. Here a non-converging candidate is withdrawn instead, the
-  // timer falls back to its previous offset + odometry (last_offset_* is only
+  // timer falls back to its previous offset + odometry (last_offset is only
   // written by a successful align -- or by reset_odometry's seed, before this
   // is called), and the caller gets a definite failure.
   using Clock = GlobalLocalizer::Clock;
@@ -1734,11 +1702,10 @@ Convergence LocalizerNode::handOverAndAwait(const M4F & guess, double timeout_se
   return Convergence::kTimedOut;
 }
 
-void LocalizerNode::currentMapPose(M3D & r, V3D & t)
+Pose3 LocalizerNode::currentMapPose()
 {
   std::lock_guard<std::mutex> lock(m_state.message_mutex);
-  r = m_state.last_offset_r * m_state.last_r;
-  t = m_state.last_offset_r * m_state.last_t + m_state.last_offset_t;
+  return m_state.last_offset * m_state.last_odom;
 }
 
 void LocalizerNode::autoLocCB(
@@ -1762,10 +1729,10 @@ void LocalizerNode::autoLocCB(
     globalSearch(t_start + seconds(m_global_config.search_timeout_sec), out, error);
   response->candidates = out.found.candidates;
   if (out.found.has_pose) {
-    response->x = static_cast<float>(out.map_body_t.x());
-    response->y = static_cast<float>(out.map_body_t.y());
-    response->z = static_cast<float>(out.map_body_t.z());
-    response->yaw = static_cast<float>(std::atan2(out.map_body_r(1, 0), out.map_body_r(0, 0)));
+    response->x = static_cast<float>(out.map_body.t.x());
+    response->y = static_cast<float>(out.map_body.t.y());
+    response->z = static_cast<float>(out.map_body.t.z());
+    response->yaw = static_cast<float>(out.map_body.yaw());
     response->fitness = static_cast<float>(out.found.fitness);
     response->inlier_ratio = static_cast<float>(out.found.inlier_ratio);
   }
@@ -1828,10 +1795,10 @@ void LocalizerNode::resetOdomCB(
     response->message = message;
     RCLCPP_WARN(this->get_logger(), "reset_odometry failed: %s", message.c_str());
   };
-  auto report = [&](const M3D & r, const V3D & t) {
-    response->x = static_cast<float>(t.x());
-    response->y = static_cast<float>(t.y());
-    response->yaw = static_cast<float>(std::atan2(r(1, 0), r(0, 0)));
+  auto report = [&](const Pose3 & pose) {
+    response->x = static_cast<float>(pose.t.x());
+    response->y = static_cast<float>(pose.t.y());
+    response->yaw = static_cast<float>(pose.yaw());
   };
 
   if (!m_localizer->isMapLoaded()) {
@@ -1850,25 +1817,23 @@ void LocalizerNode::resetOdomCB(
   const bool skip_seed = request->skip_seed;
   double seed_x = 0.0, seed_y = 0.0, seed_yaw = 0.0, seed_z = 0.0;
   if (skip_seed) {
-    M3D r;
-    V3D t;
-    currentMapPose(r, t);
-    seed_x = t.x();
-    seed_y = t.y();
-    seed_z = t.z();
-    seed_yaw = std::atan2(r(1, 0), r(0, 0));
+    const Pose3 shown = currentMapPose();
+    seed_x = shown.t.x();
+    seed_y = shown.t.y();
+    seed_z = shown.t.z();
+    seed_yaw = shown.yaw();
   } else {
     std::lock_guard<std::mutex> lock(m_state.service_mutex);
-    if (m_state.has_good) seed_z = m_state.good_map_body_t.z();
+    if (m_state.has_good) seed_z = m_state.good_map_body.t.z();
     if (request->use_hint) {
       seed_x = request->x;
       seed_y = request->y;
       seed_yaw = request->yaw;
       response->method = "hint";
     } else if (m_state.has_good) {
-      seed_x = m_state.good_map_body_t.x();
-      seed_y = m_state.good_map_body_t.y();
-      seed_yaw = std::atan2(m_state.good_map_body_r(1, 0), m_state.good_map_body_r(0, 0));
+      seed_x = m_state.good_map_body.t.x();
+      seed_y = m_state.good_map_body.t.y();
+      seed_yaw = m_state.good_map_body.yaw();
       response->method = "last_good";
     } else {
       fail(
@@ -1989,17 +1954,11 @@ void LocalizerNode::resetOdomCB(
   M4F guess = M4F::Identity();
   {
     std::lock_guard<std::mutex> lock(m_state.message_mutex);
-    const M3D & new_r = m_state.last_r;
-    const V3D & new_t = m_state.last_t;
-    const double new_yaw = std::atan2(new_r(1, 0), new_r(0, 0));
-    const M3D guess_r =
-      Eigen::AngleAxisd(seed_yaw - new_yaw, V3D::UnitZ()).toRotationMatrix() * new_r;
-    const V3D guess_t(seed_x, seed_y, seed_z);
-    m_state.last_offset_r = guess_r * new_r.transpose();
-    m_state.last_offset_t = guess_t - m_state.last_offset_r * new_t;
-    guess.block<3, 3>(0, 0) = guess_r.cast<float>();
-    guess.block<3, 1>(0, 3) = guess_t.cast<float>();
-    if (!skip_seed) report(guess_r, guess_t);
+    const Pose3 & odom = m_state.last_odom;
+    const Pose3 seed{odom.withHeading(seed_yaw).r, V3D(seed_x, seed_y, seed_z)};
+    m_state.last_offset = offsetFor(seed, odom);
+    guess = seed.toM4F();
+    if (!skip_seed) report(seed);
   }
 
   // ---- 5. The hint-free search, on new-run scans only: the fallback of a
@@ -2012,7 +1971,7 @@ void LocalizerNode::resetOdomCB(
       globalSearch(Clock::now() + seconds(m_global_config.search_timeout_sec), out, error);
     response->candidates = out.found.candidates;
     if (out.found.has_pose) {
-      response->z = static_cast<float>(out.map_body_t.z());
+      response->z = static_cast<float>(out.map_body.t.z());
       response->fitness = static_cast<float>(out.found.fitness);
       response->inlier_ratio = static_cast<float>(out.found.inlier_ratio);
     }
@@ -2022,7 +1981,7 @@ void LocalizerNode::resetOdomCB(
       return Convergence::kTimedOut;
     }
     response->method = "global";
-    report(out.map_body_r, out.map_body_t);
+    report(out.map_body);
     // A skip_seed call still holds the timer here (the search must not race a
     // registration around the continuity offset); release it now, with the
     // jump to the new origin exempt from the speed check, exactly as a seed is.
@@ -2107,10 +2066,7 @@ void LocalizerNode::resetOdomCB(
     return;
   }
 
-  M3D r;
-  V3D t;
-  currentMapPose(r, t);
-  report(r, t);
+  report(currentMapPose());
   response->success = true;
   char buf[200];
   std::snprintf(

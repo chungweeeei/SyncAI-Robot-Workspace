@@ -65,6 +65,7 @@
 #include "syncai_localizer/localizers/icp_localizer.h"
 #include "syncai_localizer/localizers/last_pose_store.h"
 #include "syncai_localizer/localizers/localizability.h"
+#include "syncai_localizer/localizers/pose3.h"
 
 namespace syncai_localizer
 {
@@ -343,8 +344,7 @@ struct HealthRound
 struct ScanRecord
 {
   CloudType::Ptr cloud;
-  M3D r;  // localmap_body_r
-  V3D t;  // localmap_body_t
+  Pose3 odom;  // localmap_T_body
 };
 
 struct NodeState
@@ -362,8 +362,7 @@ struct NodeState
   // every caller is in timerCB), for NodeConfig::tf_keepalive_sec.
   bool tf_sent = false;
   builtin_interfaces::msg::Time tf_sent_stamp;
-  M3D tf_sent_r = M3D::Identity();
-  V3D tf_sent_t = V3D::Zero();
+  Pose3 tf_sent_offset;
   std::chrono::steady_clock::time_point tf_sent_time;
   builtin_interfaces::msg::Time last_message_time;
   CloudType::Ptr last_cloud = std::make_shared<CloudType>();
@@ -390,15 +389,12 @@ struct NodeState
   // When updateHealth last judged a round LOST (wall seconds, its clock; -1 = never), before
   // the recover hysteresis, for NodeConfig::last_pose_after_lost_sec. Timer thread only.
   double health_last_lost = -1.0;
-  M3D last_r;                           // localmap_body_r
-  V3D last_t;                           // localmap_body_t
-  M3D last_offset_r = M3D::Identity();  // map_localmap_r
-  V3D last_offset_t = V3D::Zero();      // map_localmap_t
+  Pose3 last_odom;    // localmap_T_body
+  Pose3 last_offset;  // map_T_localmap
 
   // Odom pose at the last *accepted* registration — the reference the motion
   // gate measures against. Only the timer thread touches these.
-  M3D last_reg_r = M3D::Identity();
-  V3D last_reg_t = V3D::Zero();
+  Pose3 last_reg_odom;
   bool has_reg = false;
   rclcpp::Time last_reg_time{0, 0, RCL_SYSTEM_TIME};
   // Stamp (seconds) of the scan the last accepted registration posed. The
@@ -412,8 +408,7 @@ struct NodeState
   // Map-frame body pose of the last accepted registration (the projected
   // solution, before any backstop blend): the jump gate's reference. Timer
   // thread only, like last_reg_*.
-  M3D last_reg_map_body_r = M3D::Identity();
-  V3D last_reg_map_body_t = V3D::Zero();
+  Pose3 last_reg_map_body;
   int jump_reject_streak = 0;
 
   // guess_timeout_sec bookkeeping (timer thread only): the guess the timer is
@@ -473,12 +468,11 @@ struct NodeState
   // odometry moved plausibly (NodeConfig::max_lio_speed). reset_odometry's
   // default seed. Written by the timer, read by the service (service_mutex).
   bool has_good = false;
-  M3D good_map_body_r = M3D::Identity();
-  V3D good_map_body_t = V3D::Zero();
+  Pose3 good_map_body;
 
   // reset_odometry's hold on the pipeline while Point-LIO restarts.
   //  - lio_resetting: the timer only rebroadcasts the TF, no registration,
-  //    no write to last_offset_* (which the service writes meanwhile).
+  //    no write to last_offset (which the service writes meanwhile).
   //  - intake_paused (message_mutex): syncCB drops everything -- the old
   //    run's tail is still in flight when the reset lands.
   //  - lio_boundary (message_mutex): afterwards, syncCB drops every pair
@@ -505,8 +499,7 @@ struct NodeState
 struct GlobalSearchOutcome
 {
   GlobalLocResult found;
-  M3D map_body_r = M3D::Identity();
-  V3D map_body_t = V3D::Zero();
+  Pose3 map_body;
   M4F guess = M4F::Identity();
 };
 
@@ -595,7 +588,7 @@ private:
   Convergence handOverAndAwait(const M4F & guess, double timeout_sec);
 
   // map_T_body at the newest odometry, from the current offset.
-  void currentMapPose(M3D & r, V3D & t);
+  Pose3 currentMapPose();
 
   // One `loc stats:` line a minute from the round counters in NodeState.
   void logRoundStats(const rclcpp::Time & now);

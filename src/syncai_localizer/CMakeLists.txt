@@ -146,6 +146,13 @@ if(BUILD_TESTING)
   target_include_directories(test_estimate_state PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${EIGEN3_INCLUDE_DIR})
+
+  # The pose arithmetic the node repeats (localizers/pose3.h, header-only):
+  # offset x odometry, the heading rule of a planar guess.
+  ament_add_gtest(test_pose3 test/test_pose3.cpp)
+  target_include_directories(test_pose3 PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${EIGEN3_INCLUDE_DIR})
 endif()
 
 ament_package()
