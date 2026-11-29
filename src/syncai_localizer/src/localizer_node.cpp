@@ -1548,6 +1548,26 @@ Convergence LocalizerNode::handOverAndAwait(const M4F & guess, double timeout_se
   return Convergence::kTimedOut;
 }
 
+SearchResult LocalizerNode::searchAndConverge(
+  GlobalSearchOutcome & out, std::string & error, const std::function<void()> & before_handover)
+{
+  using Clock = GlobalLocalizer::Clock;
+  const auto deadline =
+    Clock::now() + std::chrono::duration_cast<Clock::duration>(
+                     std::chrono::duration<double>(m_global_config.search_timeout_sec));
+  if (!globalSearch(deadline, out, error)) return SearchResult::kNotFound;
+  before_handover();
+  switch (handOverAndAwait(out.guess, m_global_config.converge_timeout_sec)) {
+    case Convergence::kConverged:
+      return SearchResult::kConverged;
+    case Convergence::kSuperseded:
+      return SearchResult::kSuperseded;
+    case Convergence::kTimedOut:
+      return SearchResult::kTimedOut;
+  }
+  return SearchResult::kTimedOut;
+}
+
 Pose3 LocalizerNode::currentMapPose()
 {
   auto intake = m_state.intake.lock();
@@ -1560,9 +1580,6 @@ void LocalizerNode::autoLocCB(
 {
   using Clock = GlobalLocalizer::Clock;
   const auto t_start = Clock::now();
-  auto seconds = [](double s) {
-    return std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(s));
-  };
   auto fail = [&](const std::string & message) {
     response->success = false;
     response->message = message;
@@ -1571,8 +1588,11 @@ void LocalizerNode::autoLocCB(
 
   GlobalSearchOutcome out;
   std::string error;
-  const bool found_ok =
-    globalSearch(t_start + seconds(m_global_config.search_timeout_sec), out, error);
+  const SearchResult result = searchAndConverge(out, error, [&]() {
+    RCLCPP_INFO(
+      this->get_logger(), "auto_localize: search done in %.2f s, handing to the timer: %s",
+      std::chrono::duration<double>(Clock::now() - t_start).count(), out.found.message.c_str());
+  });
   response->candidates = out.found.candidates;
   if (out.found.has_pose) {
     response->x = static_cast<float>(out.map_body.t.x());
@@ -1582,28 +1602,23 @@ void LocalizerNode::autoLocCB(
     response->fitness = static_cast<float>(out.found.fitness);
     response->inlier_ratio = static_cast<float>(out.found.inlier_ratio);
   }
-  if (!found_ok) {
-    fail(error);
-    return;
-  }
-  RCLCPP_INFO(
-    this->get_logger(), "auto_localize: search done in %.2f s, handing to the timer: %s",
-    std::chrono::duration<double>(Clock::now() - t_start).count(), out.found.message.c_str());
-
-  const Convergence result = handOverAndAwait(out.guess, m_global_config.converge_timeout_sec);
-  if (result != Convergence::kConverged) {
-    char buf[160];
-    std::snprintf(
-      buf, sizeof(buf), "found (%.2f, %.2f, %.1f deg) but ", response->x, response->y,
-      response->yaw * 180.0 / M_PI);
-    fail(
-      std::string(buf) +
-      (result == Convergence::kSuperseded
-         ? "another guess replaced it before the timer converged"
-         : "the timer did not converge on it within " +
-             std::to_string(m_global_config.converge_timeout_sec) +
-             " s (auto_loc.converge_timeout_sec); withdrawn, localization unchanged"));
-    return;
+  const std::string found = strFormat(
+    "found (%.2f, %.2f, %.1f deg) but ", response->x, response->y, response->yaw * 180.0 / M_PI);
+  switch (result) {
+    case SearchResult::kNotFound:
+      fail(error);
+      return;
+    case SearchResult::kSuperseded:
+      fail(found + "another guess replaced it before the timer converged");
+      return;
+    case SearchResult::kTimedOut:
+      fail(
+        found + "the timer did not converge on it within " +
+        std::to_string(m_global_config.converge_timeout_sec) +
+        " s (auto_loc.converge_timeout_sec); withdrawn, localization unchanged");
+      return;
+    case SearchResult::kConverged:
+      break;
   }
 
   response->success = true;
@@ -1807,38 +1822,42 @@ void LocalizerNode::resetOdomCB(
   // ---- 5. The hint-free search, on new-run scans only: the fallback of a
   // seed that did not converge, or with skip_seed the only attempt. Fills the
   // AutoLocalize-style measurements whenever the search produced a pose. ----
-  auto global = [&](std::string & why) -> Convergence {
+  // True when the timer converged on what the search found; `why` says otherwise.
+  auto global = [&](std::string & why) -> bool {
     GlobalSearchOutcome out;
     std::string error;
-    const bool found_ok =
-      globalSearch(Clock::now() + seconds(m_global_config.search_timeout_sec), out, error);
+    const SearchResult result = searchAndConverge(out, error, [&]() {
+      response->method = "global";
+      report(out.map_body);
+      // A skip_seed call still holds the timer here (the search must not race a
+      // registration around the continuity offset); release it now, with the
+      // jump to the new origin exempt from the speed check, exactly as a seed is.
+      m_state.skip_speed_check.store(true);
+      m_state.lio_resetting.store(false);
+    });
     response->candidates = out.found.candidates;
     if (out.found.has_pose) {
       response->z = static_cast<float>(out.map_body.t.z());
       response->fitness = static_cast<float>(out.found.fitness);
       response->inlier_ratio = static_cast<float>(out.found.inlier_ratio);
     }
-    if (!found_ok) {
-      why +=
-        (why.empty() ? "the global search failed: " : "; the global search failed too: ") + error;
-      return Convergence::kTimedOut;
+    switch (result) {
+      case SearchResult::kConverged:
+        return true;
+      case SearchResult::kNotFound:
+        why +=
+          (why.empty() ? "the global search failed: " : "; the global search failed too: ") + error;
+        return false;
+      case SearchResult::kSuperseded:
+      case SearchResult::kTimedOut:
+        why += std::string(why.empty() ? "" : "; ") +
+               "the global search found a pose but the timer did not converge on it";
+        return false;
     }
-    response->method = "global";
-    report(out.map_body);
-    // A skip_seed call still holds the timer here (the search must not race a
-    // registration around the continuity offset); release it now, with the
-    // jump to the new origin exempt from the speed check, exactly as a seed is.
-    m_state.skip_speed_check.store(true);
-    m_state.lio_resetting.store(false);
-    const Convergence result = handOverAndAwait(out.guess, m_global_config.converge_timeout_sec);
-    if (result != Convergence::kConverged) {
-      why += std::string(why.empty() ? "" : "; ") +
-             "the global search found a pose but the timer did not converge on it";
-    }
-    return result;
+    return false;
   };
 
-  Convergence result = Convergence::kTimedOut;
+  bool converged = false;
   std::string why;
   if (skip_seed) {
     // The search runs straight away, so wait for the whole scan window
@@ -1865,7 +1884,7 @@ void LocalizerNode::resetOdomCB(
     RCLCPP_INFO(
       this->get_logger(), "reset_odometry: %.2f s after the reset; running the global search",
       std::chrono::duration<double>(Clock::now() - t_start).count());
-    result = global(why);
+    converged = global(why);
   } else {
     // The guess goes in BEFORE the timer is released, so its first round is a
     // service round (no motion gate, no blend, settle window) rather than one
@@ -1879,7 +1898,8 @@ void LocalizerNode::resetOdomCB(
       "reset_odometry: new odometry after %.2f s; seeded, waiting for the timer",
       std::chrono::duration<double>(Clock::now() - t_start).count());
 
-    result = handOverAndAwait(guess, m_config.converge_timeout_sec);
+    const Convergence result = handOverAndAwait(guess, m_config.converge_timeout_sec);
+    converged = result == Convergence::kConverged;
     if (result == Convergence::kSuperseded) {
       why = "another guess replaced the seed before the timer converged";
     } else if (result == Convergence::kTimedOut) {
@@ -1891,11 +1911,11 @@ void LocalizerNode::resetOdomCB(
     if (result == Convergence::kTimedOut && request->global_fallback) {
       RCLCPP_WARN(
         this->get_logger(), "reset_odometry: %s; falling back to the global search", why.c_str());
-      result = global(why);
+      converged = global(why);
     }
   }
 
-  if (result != Convergence::kConverged) {
+  if (!converged) {
     if (skip_seed) {
       fail(
         "Point-LIO was reset, but " + why +

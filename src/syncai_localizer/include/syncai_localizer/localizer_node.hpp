@@ -48,6 +48,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -552,6 +553,9 @@ struct GlobalSearchOutcome
 
 enum class Convergence { kConverged, kSuperseded, kTimedOut };
 
+// How searchAndConverge ended: the timer's Convergence, or the search itself found nothing.
+enum class SearchResult { kConverged, kNotFound, kSuperseded, kTimedOut };
+
 class LocalizerNode : public rclcpp::Node
 {
 public:
@@ -634,6 +638,12 @@ private:
   // its converged registration. On timeout the guess is withdrawn and the
   // timer goes back to its offset + odometry. timeout_sec <= 0 waits forever.
   Convergence handOverAndAwait(const M4F & guess, double timeout_sec);
+
+  // globalSearch, then handOverAndAwait on its result with auto_loc.converge_timeout_sec.
+  // `before_handover` runs between the two, only when the search found a pose. `out` is
+  // filled whenever the search ran; `error` says why on kNotFound.
+  SearchResult searchAndConverge(
+    GlobalSearchOutcome & out, std::string & error, const std::function<void()> & before_handover);
 
   // map_T_body at the newest odometry, from the current offset.
   Pose3 currentMapPose();
