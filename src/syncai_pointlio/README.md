@@ -61,6 +61,14 @@ names and the reliability at startup, so a wrong one shows up as a wrong name
 rather than as "no data". The relative `lidar` / `imu` in the factory file are
 the fallbacks for running the node bare.
 
+**What of a message is kept** is decided by raw point index, before anything
+else: every `lidar_filter_num`-th point for the filter's cloud, every
+`dense_filter_num`-th for the dense one, then the range test (and, for a
+Livox, its line / tag test). Both message types go through one rule
+(`utils.cpp`; `test/test_cloud_convert.cpp` holds which indices each cloud
+keeps, on messages it builds with no ROS graph), so what the filter sees does
+not change with the dense output.
+
 **Ingest has its own thread, and the queues are deep (2026-10).** Until then
 the node spun single-threaded, so neither subscription callback ran while
 `timerCB` did, and a KEEP_LAST reader history overwrites its oldest sample when

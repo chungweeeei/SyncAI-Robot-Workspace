@@ -222,6 +222,10 @@ public:
   void lidarCB(const livox_ros_driver2::msg::CustomMsg::SharedPtr msg);
   void pc2CB(const sensor_msgs::msg::PointCloud2::SharedPtr msg);
 
+  // What both converters are told to keep of a message (utils.h): the
+  // filter's decimation, the dense output's, the range.
+  DecimateOptions decimateOptions() const;
+
   // The one way into lidar_buffer, for all three inputs (a Livox message, a
   // PointCloud2 taken whole, a scan the merger cut). The caller holds
   // lidar_mutex and passes a scan with at least one point. A start time
@@ -231,9 +235,7 @@ public:
   // pc2CB's two inputs. A cloud with per-point time is a piece of the point
   // stream, which the merger cuts into scans; one without is a scan by
   // itself, one moment at its header stamp.
-  void ingestStream(
-    const CloudType::Ptr & cloud, const CloudType::Ptr & dense, const std::vector<double> & times,
-    const std::vector<double> & dense_times, const std::vector<long> * sources);
+  void ingestStream(const ConvertedCloud & in);
   void ingestWhole(double stamp, const CloudType::Ptr & cloud, const CloudType::Ptr & dense);
   // A message none of whose points was kept: said (throttled) and not
   // buffered. The filter then stands at the last scan until one with points

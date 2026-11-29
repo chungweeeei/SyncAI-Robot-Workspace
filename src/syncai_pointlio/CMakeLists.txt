@@ -154,6 +154,18 @@ if(BUILD_TESTING)
   # Linked to the core only for its PCL / Eigen include paths.
   ament_add_gtest(test_scan_merger test/test_scan_merger.cpp)
   target_link_libraries(test_scan_merger pointlio_map_builder)
+
+  # No ROS graph, only the message types: the two converters of a lidar
+  # message (utils.cpp, compiled into the test) -- which raw points the
+  # filter's cloud and the dense one keep, what is dropped, and the per-point
+  # time and source field of a cloud in the M20's shape.
+  ament_add_gtest(test_cloud_convert test/test_cloud_convert.cpp src/utils.cpp)
+  ament_target_dependencies(test_cloud_convert
+    sensor_msgs
+    std_msgs
+    livox_ros_driver2
+  )
+  target_link_libraries(test_cloud_convert pointlio_map_builder)
 endif()
 
 ament_package()

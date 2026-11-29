@@ -797,7 +797,7 @@ the host too), and `config/models/` has `test_model_overlays.py` (what each robo
 model's params files — `<package>/params/models/<model>.yaml` — hold, against the factory files and `model_keys.yaml`; PyYAML
 only); the C++ packages have the
 ament linter tests that come with the package templates (never enforced, and
-they would fail) plus eighteen gtests, all ROS-free but one: `syncai_global_planner`'s
+they would fail) plus nineteen gtests, all ROS-free but one: `syncai_global_planner`'s
 `test_surface_map` (surface map, search, stair links and their footprint sweep, dynamic overlay),
 `syncai_controller`'s `test_approach_law` (the charging approach in closed loop against a
 robot with the gait's latency, its goal check, and the params file's checker-wider-than-the-law rule)
@@ -805,8 +805,8 @@ and `test_track_target_filter` (track_pose's median, spread and freeze),
 `syncai_util`'s `test_stair_mode`, `test_path_progress`, `test_path_cusps` and `test_plan_crossings`, `syncai_mppi_controller`'s `test_utils` (`findClosestPathPt`), `test_parameters_handler` (on a plain rclcpp node) and `test_time_correlated` (TC-MPPI sampling), `syncai_costmap`'s `test_terrain_grid`,
 `syncai_localizer`'s `test_localizability` and `test_last_pose_store`, `syncai_task_runner`'s
 `test_waypoint_progress` (which waypoints of a patrol route are passed), `syncai_behavior_tree`'s `test_landmark_facing` (an ambiguous sighting's pose from its position) and `test_charging_check` (when battery samples say charging), and `syncai_pointlio`'s
-`test_ivox_map` (the local map's search and eviction against a brute-force oracle), `test_scan_merger` (a lidar stream with per-point time cut into scans: the M20's merged cloud's shapes, late points, a restarted stream, the per-lidar wait and a lidar going down) and
-`test_fixed_gravity` (gravity held fixed, `satu_acc` against the IMU's clip; the LIO core
+`test_ivox_map` (the local map's search and eviction against a brute-force oracle), `test_scan_merger` (a lidar stream with per-point time cut into scans: the M20's merged cloud's shapes, late points, a restarted stream, the per-lidar wait and a lidar going down, and the configs its constructor refuses), `test_cloud_convert` (the two converters of a lidar message, on the message types alone: which raw points the filter's cloud and the dense one keep, what is dropped, per-point time and the source field) and
+`test_fixed_gravity` (gravity held fixed, `satu_acc` against the IMU's clip and what `updateIMU` reports dropped; the LIO core
 under `map_builder/` is a ROS-free static library the node and the tests link). CI does not run them; use
 `colcon test`. `syncai_m20_joint_state` (Rust) has `cargo test` unit tests of its conversion (`src/conversion.rs`), run from its directory
 after one `colcon build`. `syncai_mapping`'s gtests live in its own repo, and the backend's

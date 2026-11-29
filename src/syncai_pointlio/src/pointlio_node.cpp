@@ -349,7 +349,7 @@ void PointLIONode::imuCB(const sensor_msgs::msg::Imu::SharedPtr msg)
 {
   // only use to store imu data into data structure
   std::lock_guard<std::mutex> lock(m_state_data.imu_mutex);
-  double timestamp = Utils::getSec(msg->header);
+  double timestamp = getSec(msg->header);
   if (timestamp < m_state_data.last_imu_time) {
     RCLCPP_WARN(this->get_logger(), "[PointLIONode][%s] IMU Message is out of order", __func__);
     std::deque<IMUData>().swap(m_state_data.imu_buffer);
@@ -374,40 +374,41 @@ void PointLIONode::imuCB(const sensor_msgs::msg::Imu::SharedPtr msg)
   m_state_data.last_imu_time = timestamp;
 }
 
+DecimateOptions PointLIONode::decimateOptions() const
+{
+  DecimateOptions options;
+  options.filter_num = m_builder_config.lidar_filter_num;
+  options.dense_filter_num = m_node_config.dense_filter_num;
+  options.min_range = m_builder_config.lidar_min_range;
+  options.max_range = m_builder_config.lidar_max_range;
+  return options;
+}
+
 void PointLIONode::lidarCB(const livox_ros_driver2::msg::CustomMsg::SharedPtr msg)
 {
-  CloudType::Ptr dense;
-  CloudType::Ptr cloud = Utils::livox2PCL(
-    msg, m_builder_config.lidar_filter_num, m_builder_config.lidar_min_range,
-    m_builder_config.lidar_max_range, m_node_config.dense_filter_num, &dense);
-  if (cloud->empty()) {
+  const ConvertedCloud in = livox2PCL(*msg, decimateOptions());
+  if (in.cloud->empty()) {
     warnEmptyScan(msg->point_num);
     return;
   }
   std::lock_guard<std::mutex> lock(m_state_data.lidar_mutex);
-  enqueueScan(LidarScan{Utils::getSec(msg->header), cloud, dense});
+  enqueueScan(LidarScan{getSec(msg->header), in.cloud, in.dense});
 }
 
 void PointLIONode::pc2CB(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
 {
-  CloudType::Ptr dense;
-  std::vector<double> times, dense_times;
-  std::vector<long> sources;
   const bool want_sources = m_scan_merger && m_scan_merger->numSources() > 0;
-  CloudType::Ptr cloud = Utils::pc2ToPCL(
-    msg, m_builder_config.lidar_filter_num, m_builder_config.lidar_min_range,
-    m_builder_config.lidar_max_range, m_node_config.dense_filter_num, &dense,
-    m_node_config.lidar_time_field, &times, &dense_times,
-    want_sources ? m_node_config.lidar_source_field : std::string(),
-    want_sources ? &sources : nullptr);
+  const ConvertedCloud in = pc2ToPCL(
+    *msg, decimateOptions(), m_node_config.lidar_time_field,
+    want_sources ? m_node_config.lidar_source_field : std::string());
   // Before either input below: with nothing kept there is nothing for the
   // merger to cut, and a scan with no point must not reach lidar_buffer.
-  if (cloud->empty()) {
+  if (in.cloud->empty()) {
     warnEmptyScan(static_cast<std::size_t>(msg->width) * msg->height);
     return;
   }
 
-  if (want_sources && sources.size() != cloud->size() && !m_source_field_missing_logged) {
+  if (want_sources && in.sources.size() != in.cloud->size() && !m_source_field_missing_logged) {
     // Named in the params and not in the cloud (or not an integer): said once.
     // The merger then sees no source move, so every one goes down after
     // lidar_source_timeout and it falls back to the fixed holdback.
@@ -421,8 +422,8 @@ void PointLIONode::pc2CB(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
     m_source_field_missing_logged = true;
   }
 
-  if (m_scan_merger && times.size() == cloud->size()) {
-    ingestStream(cloud, dense, times, dense_times, want_sources ? &sources : nullptr);
+  if (m_scan_merger && in.times.size() == in.cloud->size()) {
+    ingestStream(in);
     return;
   }
   if (m_scan_merger && !m_time_field_missing_logged) {
@@ -437,7 +438,7 @@ void PointLIONode::pc2CB(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
       fieldNames(*msg).c_str());
     m_time_field_missing_logged = true;
   }
-  ingestWhole(Utils::getSec(msg->header), cloud, dense);
+  ingestWhole(getSec(msg->header), in.cloud, in.dense);
 }
 
 // A cloud with per-point time: not one scan but a piece of the point stream,
@@ -445,16 +446,18 @@ void PointLIONode::pc2CB(const sensor_msgs::msg::PointCloud2::SharedPtr msg)
 // cannot be taken whole). Each scan's stamp is its window's start and its
 // points' curvature their own offset into it, what lidarCB hands on for a
 // Livox.
-void PointLIONode::ingestStream(
-  const CloudType::Ptr & cloud, const CloudType::Ptr & dense, const std::vector<double> & times,
-  const std::vector<double> & dense_times, const std::vector<long> * sources)
+void PointLIONode::ingestStream(const ConvertedCloud & in)
 {
   std::lock_guard<std::mutex> lock(m_state_data.lidar_mutex);
   std::vector<ScanMerger::Scan> scans;
   ScanMerger::Timed dense_in;
-  if (dense != cloud && dense_times.size() == dense->size()) dense_in = {dense, &dense_times};
-  ScanMerger::Timed sparse_in{cloud, &times};
-  sparse_in.sources = sources;
+  if (in.dense != in.cloud && in.dense_times.size() == in.dense->size()) {
+    dense_in = {in.dense, &in.dense_times};
+  }
+  // The sources as they came: empty (none asked for, or the cloud lacks the
+  // field) moves no source, which the merger reads off their length.
+  ScanMerger::Timed sparse_in{in.cloud, &in.times};
+  sparse_in.sources = &in.sources;
   m_scan_merger->add(sparse_in, dense_in, scans);
   for (const auto & e : m_scan_merger->takeEvents()) {
     if (e.up) {
@@ -597,7 +600,7 @@ void PointLIONode::publishCloud(
   sensor_msgs::msg::PointCloud2 cloud_msg;
   pcl::toROSMsg(*cloud, cloud_msg);
   cloud_msg.header.frame_id = frame_id;
-  cloud_msg.header.stamp = Utils::getTime(time);
+  cloud_msg.header.stamp = getTime(time);
   pub->publish(cloud_msg);
 }
 
@@ -607,7 +610,7 @@ void PointLIONode::publishCompactCloud(
 {
   sensor_msgs::msg::PointCloud2 msg;
   msg.header.frame_id = frame_id;
-  msg.header.stamp = Utils::getTime(time);
+  msg.header.stamp = getTime(time);
   sensor_msgs::PointCloud2Modifier modifier(msg);
   modifier.setPointCloud2Fields(
     4, "x", 1, sensor_msgs::msg::PointField::FLOAT32, "y", 1, sensor_msgs::msg::PointField::FLOAT32,
@@ -639,7 +642,7 @@ void PointLIONode::publishOdometry(
   if (odom_pub->get_subscription_count() <= 0) return;
   nav_msgs::msg::Odometry odom;
   odom.header.frame_id = frame_id;
-  odom.header.stamp = Utils::getTime(time);
+  odom.header.stamp = getTime(time);
   odom.child_frame_id = child_frame;
   odom.pose.pose.position.x = m_kf->x().t_wi.x();
   odom.pose.pose.position.y = m_kf->x().t_wi.y();
@@ -669,7 +672,7 @@ void PointLIONode::broadCastTF(
   geometry_msgs::msg::TransformStamped transformStamped;
   transformStamped.header.frame_id = frame_id;
   transformStamped.child_frame_id = child_frame;
-  transformStamped.header.stamp = Utils::getTime(time);
+  transformStamped.header.stamp = getTime(time);
 
   // The subscript wi reads w <- i, right to left: "from i to w". Likewise r_il is i <- l
   // (lidar -> IMU). The full chain: lidar frame --T_il--> IMU frame --T_wi--> world frame
