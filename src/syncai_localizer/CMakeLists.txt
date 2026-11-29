@@ -50,13 +50,30 @@ find_package(small_gicp REQUIRED)
 # as syncai_mapping's clean_map, so the image already has it.
 find_package(nlohmann_json 3.2.0 REQUIRED)
 
+# The part of localizers/ with no ROS in it: the rules the node applies and the
+# small types they are written in. A static library so that the node and every
+# gtest link the same objects (syncai_pointlio's map_builder is the same
+# shape); pose3.h, round_gates.h and str_format.h are header-only and need no
+# entry. commons.h pulls PCL's headers in for the point types, hence
+# PCL_INCLUDE_DIRS; nothing here links PCL.
+add_library(syncai_localizer_core STATIC
+  src/localizers/estimate_state.cpp
+  src/localizers/health_judge.cpp
+  src/localizers/last_pose_store.cpp
+  src/localizers/localizability.cpp
+)
+target_include_directories(syncai_localizer_core PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:include>
+  ${EIGEN3_INCLUDE_DIR}
+  ${PCL_INCLUDE_DIRS})
+target_link_libraries(syncai_localizer_core PUBLIC nlohmann_json::nlohmann_json)
+
 add_executable(localizer_node
   src/main.cpp
   src/localizer_node.cpp
   src/localizers/icp_localizer.cpp
   src/localizers/global_localizer.cpp
-  src/localizers/localizability.cpp
-  src/localizers/last_pose_store.cpp
 )
 target_include_directories(localizer_node PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -81,9 +98,9 @@ ament_target_dependencies(localizer_node
 # (same result, just slower, and num_threads becomes a no-op). The same flag
 # parallelises global_localizer.cpp's own coarse-stage loop.
 target_link_libraries(localizer_node
+  syncai_localizer_core
   ${PCL_LIBRARIES}
   small_gicp::small_gicp
-  nlohmann_json::nlohmann_json
 )
 
 install(TARGETS localizer_node
@@ -108,33 +125,27 @@ if(BUILD_TESTING)
   set(ament_cmake_cpplint_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
 
-  # The localizability analysis (localizers/localizability.*) is pure Eigen
-  # with no ROS in it, so it gets the package's one real unit test: synthetic
-  # Hessians for the corridor, the yaw / lateral coupling and the disabled
-  # path. No map, no bag, runs in seconds; `colcon test --packages-select
-  # syncai_localizer`. The node itself is only exercised by the replay
+  # One gtest per piece of syncai_localizer_core, none of which needs a node, a
+  # map or a bag: `colcon test --packages-select syncai_localizer` runs them in
+  # seconds. The node itself is only exercised by the replay
   # (docs/localizer-offline-replay.md) and CI's smoke test.
+  #   localizability   synthetic Hessians: the corridor, the yaw / lateral
+  #                    coupling, the disabled path
+  #   last_pose_store  the round trip, the atomic write, a truncated file
+  #                    refused. What the launch does with the file (map match,
+  #                    fallback to the INI) is Python and is checked by hand.
+  #   estimate_state   the guess the services queue and the timer accepts or
+  #                    withdraws
+  #   pose3            offset x odometry, the heading rule of a planar guess
+  #   round_gates      the motion gate, the jump gate, the lost back-off, the
+  #                    guess timeout
+  #   health_judge     the health log's state and its hysteresis
   find_package(ament_cmake_gtest REQUIRED)
-  ament_add_gtest(test_localizability
-    test/test_localizability.cpp
-    src/localizers/localizability.cpp
-  )
-  target_include_directories(test_localizability PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-    ${EIGEN3_INCLUDE_DIR}
-    ${PCL_INCLUDE_DIRS})
-
-  # The last pose file (localizers/last_pose_store.*): plain C++ and POSIX, so
-  # the round trip, the atomic write and the refusal of a truncated file are
-  # tested here without a node. What the launch does with the file (map match,
-  # fallback to the INI) is Python and is checked by hand -- see the README.
-  ament_add_gtest(test_last_pose_store
-    test/test_last_pose_store.cpp
-    src/localizers/last_pose_store.cpp
-  )
-  target_include_directories(test_last_pose_store PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/include)
-  target_link_libraries(test_last_pose_store nlohmann_json::nlohmann_json)
+  foreach(name
+      localizability last_pose_store estimate_state pose3 round_gates health_judge)
+    ament_add_gtest(test_${name} test/test_${name}.cpp)
+    target_link_libraries(test_${name} syncai_localizer_core)
+  endforeach()
 endif()
 
 ament_package()

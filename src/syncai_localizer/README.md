@@ -353,6 +353,25 @@ pgo_node's arrangement, for the same client.
 This is the bandage, not the fix: a front end that cannot keep up with the
 lidar (136 ms a scan against a 100 ms period on robot01) will diverge again.
 
+### Two speed tests on Point-LIO
+
+Two thresholds read Point-LIO's speed, on purpose different:
+
+- `reset_odom.max_lio_speed` (3 m/s) is measured between *accepted* rounds
+  and decides whether a registration is **trusted**, i.e. may seed a later
+  `reset_odometry`. A seed only has to land the rough stage inside its reach;
+  the timer then registers and confirms it. A stale seed from before a long
+  hold is worse than a recent one slightly off.
+- `health.max_lio_speed` (1.5 m/s) is measured between *every* pair, because
+  once rounds stop converging the first test never runs again. It makes the
+  health state `LOST`, and the last pose file is held for
+  `last_pose.after_lost_sec` after it: a diverging Point-LIO swinging at under
+  1 m/s passes the first test, and a pose written then is booted from.
+
+So the last pose file passes both, and `reset_odometry`'s seed only the first.
+Applying the 300 s hold to the seed would leave it at the pre-divergence pose
+for five minutes of driving.
+
 ### The motion gate
 
 `update_hz` (5) is a ceiling, not a schedule. Parked for 60 s on robot01
@@ -543,6 +562,26 @@ correction thresholds if that slower creep is what should show.
 `relocalize_check` keeps its meaning; `RobotState.localization_valid` is still
 TF presence. Acting on the state (cancel navigation, call `reset_odometry`) is
 a separate decision, after the thresholds have been read against real runs.
+
+## Code layout
+
+| File | What it is |
+|---|---|
+| `src/localizer_node.cpp` | The ROS shell: subscriptions, services, the timer (`timerCB` → `snapshotRound` → `decideRegistration` → `runRound` → `commitRound`), the TF |
+| `localizers/icp_localizer.*` | The rough + refine GICP stages (`StageConfig`, `configureStage`) and the map targets |
+| `localizers/global_localizer.*` | `auto_localize`'s hint-free search |
+| `localizers/estimate_state.*` | The pending guess, `relocalize_check`'s answer, the map and the epoch `localization_status` carries |
+| `localizers/round_gates.h` | `RoundKind` / `RoundOutcome`, the motion gate, the jump gate, the lost back-off, the guess timeout |
+| `localizers/health_judge.*` | The health log's state and its hysteresis |
+| `localizers/localizability.*` | Which directions a round may correct |
+| `localizers/last_pose_store.*` | The last pose file |
+| `localizers/pose3.h`, `guarded.h`, `str_format.h` | A rigid transform; a value and its mutex; printf into a string |
+
+Everything under `localizers/` but `icp_localizer` and `global_localizer` is the
+static library `syncai_localizer_core`, has no ROS in it, and has a gtest
+(`test/test_<name>.cpp`): `colcon test --packages-select syncai_localizer`.
+A rule the timer applies belongs there, with a case for the incident it was
+written for; the node measures, calls and logs.
 
 ## Parameters
 

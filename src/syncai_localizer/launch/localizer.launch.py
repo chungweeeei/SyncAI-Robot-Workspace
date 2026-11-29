@@ -278,7 +278,8 @@ def read_last_pose(path: str, map_pcd: str):
         with open(path, encoding="utf-8") as f:
             fields = json.load(f)
         # bool is an int subclass; a number has to be a real number here, the
-        # same rule the node's own reader applies (loadLastPose).
+        # same rule as loadLastPose (last_pose_store.h; the node itself never
+        # reads this file).
         pose = {}
         for key in ("x", "y", "ground_z", "yaw"):
             value = fields[key]

@@ -45,7 +45,9 @@ bool saveLastPose(const std::string & path, LastPose pose, std::string & error);
 
 // Read a file saveLastPose wrote. nullopt (with `error`) when it is missing,
 // unreadable, or lacks any of map / x / y / ground_z / yaw, or a number does
-// not parse -- a truncated file must never become a guess.
+// not parse -- a truncated file must never become a guess. The node does not
+// read the file: localizer.launch.py does (read_last_pose), by the same rules;
+// this is the reader test_last_pose_store checks saveLastPose's output with.
 std::optional<LastPose> loadLastPose(const std::string & path, std::string & error);
 
 // The map's name as [map] name spells it, from the PCD path the localizer
