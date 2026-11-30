@@ -107,13 +107,12 @@ void Optimizer::getParams()
   // motion model predicts with (syncai_util/yaw_response.hpp). Empty = the
   // identity. Startup-only: it is handed to the motion model built below.
   syncai_util::YawResponseSide yaw_left, yaw_right;
-  getParam(yaw_left.command, "yaw_response.left_command", std::vector<double>{},
-    ParameterType::Static);
+  getParam(
+    yaw_left.command, "yaw_response.left_command", std::vector<double>{}, ParameterType::Static);
   getParam(yaw_left.rate, "yaw_response.left_rate", std::vector<double>{}, ParameterType::Static);
-  getParam(yaw_right.command, "yaw_response.right_command", std::vector<double>{},
-    ParameterType::Static);
-  getParam(yaw_right.rate, "yaw_response.right_rate", std::vector<double>{},
-    ParameterType::Static);
+  getParam(
+    yaw_right.command, "yaw_response.right_command", std::vector<double>{}, ParameterType::Static);
+  getParam(yaw_right.rate, "yaw_response.right_rate", std::vector<double>{}, ParameterType::Static);
   // A params file cannot write an empty list (it has no type for the ROS
   // parser), so the factory file's [0.0] stands for one: no table.
   for (auto * v : {&yaw_left.command, &yaw_left.rate, &yaw_right.command, &yaw_right.rate}) {

@@ -285,8 +285,7 @@ TEST(StairMode, StandoffDownMovesOnlyADescentsEntry)
   ASSERT_LT(down_same, down.poses.size());
   // 0.5 m more standoff = 5 poses earlier (a pose of slack for the 0.1 m
   // sums, as in the standoff case above).
-  EXPECT_NEAR(
-    static_cast<double>(down_same) - static_cast<double>(down_longer), 5.0, 1.0);
+  EXPECT_NEAR(static_cast<double>(down_same) - static_cast<double>(down_longer), 5.0, 1.0);
 
   // Going up, the descent's standoff is not read.
   EXPECT_EQ(firstHold(longer, up), firstHold(same, up));

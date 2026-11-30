@@ -52,9 +52,9 @@ public:
              std::to_string(side.rate.size()) + " rates: needs the same number, at least 2";
     }
     for (std::size_t i = 0; i < side.command.size(); ++i) {
-      if (!std::isfinite(side.command[i]) || !std::isfinite(side.rate[i]) ||
-          side.command[i] < 0.0 || side.rate[i] < 0.0)
-      {
+      if (
+        !std::isfinite(side.command[i]) || !std::isfinite(side.rate[i]) || side.command[i] < 0.0 ||
+        side.rate[i] < 0.0) {
         return std::string("every value must be finite and >= 0");
       }
     }

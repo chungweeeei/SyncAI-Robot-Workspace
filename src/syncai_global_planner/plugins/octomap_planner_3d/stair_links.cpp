@@ -1075,16 +1075,14 @@ bool flightLinks(
     const double along = rx * f.dx + ry * f.dy;
     const double len = (f.head.x - f.foot.x) * f.dx + (f.head.y - f.foot.y) * f.dy;
     const double perp = std::fabs(-rx * f.dy + ry * f.dx);
-    return along > -kTreadSlack && along < len + kTreadSlack &&
-           perp < f.width / 2.0 - m.res / 2.0;
+    return along > -kTreadSlack && along < len + kTreadSlack && perp < f.width / 2.0 - m.res / 2.0;
   };
   const auto makeSweep = [&](
-                           double x0, double y0, double x1, double y1, double zl,
-                           const Flight & a, const Flight & b) {
+                           double x0, double y0, double x1, double y1, double zl, const Flight & a,
+                           const Flight & b) {
     const double pad = footprintRadius(p.footprint) + kSweepCap + m.res;
     std::vector<std::pair<double, double>> obs;
-    for (int iy = std::max(0, m.iyOf(y0 - pad)); iy <= std::min(m.ny - 1, m.iyOf(y1 + pad));
-         ++iy) {
+    for (int iy = std::max(0, m.iyOf(y0 - pad)); iy <= std::min(m.ny - 1, m.iyOf(y1 + pad)); ++iy) {
       for (int ix = std::max(0, m.ixOf(x0 - pad)); ix <= std::min(m.nx - 1, m.ixOf(x1 + pad));
            ++ix) {
         const double cx = m.cx(ix), cy = m.cy(iy);
@@ -1129,13 +1127,13 @@ bool flightLinks(
   // A U's corners t out from the later of its two stair edges (see the U
   // below): on f's axis and on g's, so the leg between them is square to the
   // flights.
-  const auto uCorners = [&](const Flight & f, const Flight & g, double zl, double t, Waypoint & c1,
-                            Waypoint & c2) {
-    const double along_g = (g.foot.x - f.head.x) * f.dx + (g.foot.y - f.head.y) * f.dy;
-    const double s = std::max(0.0, along_g) + t;
-    c1 = {f.head.x + s * f.dx, f.head.y + s * f.dy, zl};
-    c2 = {g.foot.x + (s - along_g) * f.dx, g.foot.y + (s - along_g) * f.dy, zl};
-  };
+  const auto uCorners =
+    [&](const Flight & f, const Flight & g, double zl, double t, Waypoint & c1, Waypoint & c2) {
+      const double along_g = (g.foot.x - f.head.x) * f.dx + (g.foot.y - f.head.y) * f.dy;
+      const double s = std::max(0.0, along_g) + t;
+      c1 = {f.head.x + s * f.dx, f.head.y + s * f.dy, zl};
+      c2 = {g.foot.x + (s - along_g) * f.dx, g.foot.y + (s - along_g) * f.dy, zl};
+    };
   // The obstacles of a U landing for the footprint, out to its corners'
   // furthest (t = 1.5) and pad beyond (the flights' sideways moves below).
   const auto uSweep = [&](const Flight & f, const Flight & g, double zl, double pad) {
@@ -1163,8 +1161,9 @@ bool flightLinks(
   // never points, and robot_radius either side of the leg too little for a
   // 0.82 m body 10-15 deg off its heading. where: the step the room is
   // least at; parts: every step's room, for the notes.
-  const auto uRoom = [&](const FootprintSweep & sweep, const Flight & f, const Flight & g,
-                         double zl, double t, const char ** where, std::string * parts) {
+  const auto uRoom = [&](
+                       const FootprintSweep & sweep, const Flight & f, const Flight & g, double zl,
+                       double t, const char ** where, std::string * parts) {
     const double ux = f.dx, uy = f.dy;  // out, onto the landing
     Waypoint c1, c2;
     uCorners(f, g, zl, t, c1, c2);
@@ -1447,9 +1446,7 @@ bool flightLinks(
       const auto fpRoom = [&](double t, const char ** where, std::string * parts) {
         return uRoom(*sweep, f, g, zl, t, where, parts);
       };
-      const auto roomAt = [&](double t) {
-        return sweep ? fpRoom(t, nullptr, nullptr) : room(t);
-      };
+      const auto roomAt = [&](double t) { return sweep ? fpRoom(t, nullptr, nullptr) : room(t); };
       // At least half a body out from the later edge (the hind legs are
       // 0.3 m behind the centre), at most 1.5 m.
       std::vector<std::pair<double, double>> tried;  // t, room

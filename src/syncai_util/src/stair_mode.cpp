@@ -17,10 +17,10 @@ using syncai_util::geometry_utils::euclidean_distance;
 
 const std::vector<std::string> & StairMode::runtimeParameters()
 {
-  static const std::vector<std::string> keys = {
-    "stair_min_rise",         "stair_enter_dist",      "stair_standoff",
-    "stair_standoff_down",    "stair_exit_behind_dist", "stair_exit_ahead_dist",
-    "stair_policy_settle_time"};
+  static const std::vector<std::string> keys = {"stair_min_rise",          "stair_enter_dist",
+                                                "stair_standoff",          "stair_standoff_down",
+                                                "stair_exit_behind_dist",  "stair_exit_ahead_dist",
+                                                "stair_policy_settle_time"};
   return keys;
 }
 
@@ -317,8 +317,8 @@ StairMode::Decision StairMode::update(
     }
   }
   const double lead = std::max(
-    {stop_dist + standoff, body_reach,
-     transition_ == Transition::Entering ? entry_lead_ : 0.0, 0.0});
+    {stop_dist + standoff, body_reach, transition_ == Transition::Entering ? entry_lead_ : 0.0,
+     0.0});
   const bool want = wantStairs(remaining_poses, lead);
   if (transition_ == Transition::None && want != on_stairs_) {
     int target = -1;

@@ -15,16 +15,16 @@
 #ifndef SYNCAI_MPPI_CONTROLLER__MOTION_MODELS_HPP_
 #define SYNCAI_MPPI_CONTROLLER__MOTION_MODELS_HPP_
 
+#include <xtensor/xmasked_view.hpp>
+#include <xtensor/xmath.hpp>
+#include <xtensor/xnoalias.hpp>
+#include <xtensor/xview.hpp>
+
 #include <cstdint>
 #include <string>
 
 #include "syncai_mppi_controller/models/control_sequence.hpp"
 #include "syncai_mppi_controller/models/state.hpp"
-#include <xtensor/xmath.hpp>
-#include <xtensor/xmasked_view.hpp>
-#include <xtensor/xview.hpp>
-#include <xtensor/xnoalias.hpp>
-
 #include "syncai_mppi_controller/tools/parameters_handler.hpp"
 #include "syncai_util/yaw_response.hpp"
 
@@ -95,9 +95,9 @@ public:
    * @brief The gait's measured yaw response predict() maps the commands through
    * (empty: the identity, upstream's assumption)
    */
-  void setYawResponse(const syncai_util::YawResponse & response) {yaw_response_ = response;}
+  void setYawResponse(const syncai_util::YawResponse & response) { yaw_response_ = response; }
 
-  const syncai_util::YawResponse & yawResponse() const {return yaw_response_;}
+  const syncai_util::YawResponse & yawResponse() const { return yaw_response_; }
 
 protected:
   syncai_util::YawResponse yaw_response_;
