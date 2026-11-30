@@ -24,8 +24,11 @@ std::string describe(uint8_t value)
 
 }  // namespace
 
-WaitForDocking::WaitForDocking(const std::string & name, const BT::NodeConfiguration & conf)
-: BT::StatefulActionNode(name, conf)
+WaitForDocking::WaitForDocking(
+  const std::string & name, const BT::NodeConfiguration & conf, bool undock)
+: BT::StatefulActionNode(name, conf),
+  undock_(undock),
+  tag_(undock ? "[WaitForUndocking]" : "[WaitForDocking]")
 {
   node_ = config().blackboard->get<rclcpp::Node::SharedPtr>("node");
   callback_group_ =
@@ -44,10 +47,10 @@ WaitForDocking::WaitForDocking(const std::string & name, const BT::NodeConfigura
 
 BT::NodeStatus WaitForDocking::onStart()
 {
-  int timeout_ms = 90000;
+  int timeout_ms = 0;
   getInput("timeout", timeout_ms);
   if (timeout_ms <= 0) {
-    fail("WaitForDocking: timeout must be > 0");
+    fail(std::string(tag_) + " timeout must be > 0");
     return BT::NodeStatus::FAILURE;
   }
 
@@ -57,10 +60,10 @@ BT::NodeStatus WaitForDocking::onStart()
   callback_group_executor_.spin_some(std::chrono::nanoseconds(0));
 
   seen_.clear();
-  verdict_ = check_.start(latest_.has_value(), latest_.value_or(0));
+  outcome_ = startCheck();
   const std::string from = latest_ ? describe(*latest_) : std::string("nothing received");
   RCLCPP_INFO(
-    node_->get_logger(), "[WaitForDocking] waiting on %s, starting from %s", sub_->get_topic_name(),
+    node_->get_logger(), "%s waiting on %s, starting from %s", tag_, sub_->get_topic_name(),
     from.c_str());
   running_ = true;
   start_ = std::chrono::steady_clock::now();
@@ -71,17 +74,19 @@ BT::NodeStatus WaitForDocking::onStart()
 BT::NodeStatus WaitForDocking::onRunning()
 {
   callback_group_executor_.spin_some(std::chrono::nanoseconds(0));
-  if (verdict_ == DockingCheck::Verdict::kCharging) {
+  if (outcome_ == Outcome::kDone) {
     running_ = false;
     RCLCPP_INFO(
-      node_->get_logger(), "[WaitForDocking] charging after %.1f s (seen: %s)",
-      secondsSince(start_), seen_.empty() ? "already charging" : seen_.c_str());
+      node_->get_logger(), "%s %s after %.1f s (seen: %s)", tag_,
+      undock_ ? "off the dock" : "charging", secondsSince(start_),
+      seen_.empty() ? "no change" : seen_.c_str());
     return BT::NodeStatus::SUCCESS;
   }
-  if (verdict_ == DockingCheck::Verdict::kFailed) {
+  if (outcome_ == Outcome::kFailed) {
     running_ = false;
     fail(
-      "the robot reported a failed docking after " +
+      std::string("the robot reported a failed ") + (undock_ ? "undocking" : "docking") +
+      " after " +
       std::to_string(static_cast<int>(std::lround(secondsSince(start_)))) + " s (" +
       sub_->get_topic_name() + ": " + seen_ + ")");
     return BT::NodeStatus::FAILURE;
@@ -89,7 +94,8 @@ BT::NodeStatus WaitForDocking::onRunning()
   if (std::chrono::steady_clock::now() >= deadline_) {
     running_ = false;
     fail(
-      "the robot did not report charging within " +
+      std::string("the robot did not report ") + (undock_ ? "leaving the dock" : "charging") +
+      " within " +
       std::to_string(static_cast<int>(std::lround(secondsSince(start_)))) + " s (" +
       sub_->get_topic_name() + ": " + (seen_.empty() ? std::string("no change") : seen_) +
       "; last " + (latest_ ? describe(*latest_) : std::string("nothing received")) + ")");
@@ -107,17 +113,63 @@ void WaitForDocking::onHalted()
 void WaitForDocking::onStatus(std_msgs::msg::UInt8::ConstSharedPtr msg)
 {
   latest_ = msg->data;
-  if (!running_ || verdict_ != DockingCheck::Verdict::kWaiting) {
+  if (!running_ || outcome_ != Outcome::kWaiting) {
     return;
   }
   seen_ += (seen_.empty() ? "" : " -> ") + describe(msg->data);
-  RCLCPP_INFO(node_->get_logger(), "[WaitForDocking] %s", describe(msg->data).c_str());
-  verdict_ = check_.add(msg->data);
+  RCLCPP_INFO(node_->get_logger(), "%s %s", tag_, describe(msg->data).c_str());
+  outcome_ = addToCheck(msg->data);
+}
+
+WaitForDocking::Outcome WaitForDocking::startCheck()
+{
+  const bool has = latest_.has_value();
+  const uint8_t value = latest_.value_or(0);
+  if (undock_) {
+    switch (undock_check_.start(has, value)) {
+      case UndockingCheck::Verdict::kUndocked:
+        return Outcome::kDone;
+      case UndockingCheck::Verdict::kFailed:
+        return Outcome::kFailed;
+      default:
+        return Outcome::kWaiting;
+    }
+  }
+  switch (dock_check_.start(has, value)) {
+    case DockingCheck::Verdict::kCharging:
+      return Outcome::kDone;
+    case DockingCheck::Verdict::kFailed:
+      return Outcome::kFailed;
+    default:
+      return Outcome::kWaiting;
+  }
+}
+
+WaitForDocking::Outcome WaitForDocking::addToCheck(uint8_t value)
+{
+  if (undock_) {
+    switch (undock_check_.add(value)) {
+      case UndockingCheck::Verdict::kUndocked:
+        return Outcome::kDone;
+      case UndockingCheck::Verdict::kFailed:
+        return Outcome::kFailed;
+      default:
+        return Outcome::kWaiting;
+    }
+  }
+  switch (dock_check_.add(value)) {
+    case DockingCheck::Verdict::kCharging:
+      return Outcome::kDone;
+    case DockingCheck::Verdict::kFailed:
+      return Outcome::kFailed;
+    default:
+      return Outcome::kWaiting;
+  }
 }
 
 void WaitForDocking::fail(const std::string & msg)
 {
-  RCLCPP_ERROR(node_->get_logger(), "[WaitForDocking] %s", msg.c_str());
+  RCLCPP_ERROR(node_->get_logger(), "%s %s", tag_, msg.c_str());
   // report_failure()'s contract, as WaitForCharging::fail().
   config().blackboard->set<std::string>(  // NOLINT
     blackboard_keys::kFailedNode, registrationName());
@@ -130,4 +182,5 @@ void WaitForDocking::fail(const std::string & msg)
 BT_REGISTER_NODES(factory)
 {
   factory.registerNodeType<syncai_behavior_tree::WaitForDocking>("WaitForDocking");
+  factory.registerNodeType<syncai_behavior_tree::WaitForUndocking>("WaitForUndocking");
 }

@@ -90,13 +90,19 @@ const std::map<std::string, std::pair<uint16_t, const char *>> kStageByFailedNod
   // stands the robot up and tries again. The detail has the last sample.
   {"WaitForCharging",
    {GoalResult::DOCK_FAILED, "Charging failed: on the charger, but the battery is not charging"}},
-  // The M20's charge.xml (2026-11-30): the robot docks itself. A refused
-  // start_charge (LOCKED) is StartCharge's; the robot's own report of a
-  // failed docking (charge_status), or none within the timeout, WaitForDocking's.
+  // The M20's charge.xml (2026-11-30): the robot docks itself. /CHARGE not
+  // taking the command is StartCharge's; the robot's own report of a failed
+  // docking (charge_status), or none within the timeout, WaitForDocking's.
   {"StartCharge",
    {GoalResult::DOCK_FAILED, "Charging failed: the robot refused the docking command"}},
   {"WaitForDocking",
    {GoalResult::DOCK_FAILED, "Charging failed: the robot did not dock onto the charger"}},
+  // The M20's undock (2026-11-30): undock.xml, and the auto undock its
+  // move / patrol trees start with, so a MOVE off the charger fails here too.
+  {"Undock",
+   {GoalResult::DOCK_FAILED, "Undocking failed: the robot refused the undocking command"}},
+  {"WaitForUndocking",
+   {GoalResult::DOCK_FAILED, "Undocking failed: the robot did not leave the charger"}},
 };
 
 // The planner's own reasons (2026-11): ComputePathToPose's error_code, which
@@ -319,7 +325,16 @@ std::string PoseNavigator<ActionT>::selectBtFilename(const std::string & request
 {
   std::string filename = resolveBtFilename(requested, robot_model_);
   if (filename.empty()) {
+    // No tree named (the backend's MOVE / PATROL): the default, through the
+    // model lookup when it is this package's own, so a model's own move.xml /
+    // patrol.xml (the M20's auto undock) is what an empty goal runs.
     filename = this->bt_action_server_->getDefaultBTFilename();
+    const std::filesystem::path path(filename);
+    const std::filesystem::path dir =
+      ament_index_cpp::get_package_share_directory("syncai_task_runner") + "/behavior_trees";
+    if (path.parent_path() == dir) {
+      filename = resolveBtFilename(path.filename().string(), robot_model_);
+    }
   }
   return filename;
 }

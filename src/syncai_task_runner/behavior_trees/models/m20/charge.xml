@@ -1,85 +1,122 @@
 <!--
-  The Lynx M20's charge (2026-11-30, FIRST VERSION, not yet run on robot01).
-  The M20 docks itself: standing about 1 m in front of its dock, facing it,
-  one command (driver_manager's start_charge, UDP 2/24) makes it find the
-  dock's two reflector posts with its lidar and walk onto the contacts. So
-  this tree only gets the robot there, starts the docking and judges it:
+  The Lynx M20's charge (2026-11-30). The M20 docks itself: standing about
+  1 m in front of its dock, facing it, the vendor's /CHARGE (command 1)
+  makes it find the dock's two reflector posts with its lidar and walk onto
+  the contacts. So this tree only gets the robot there, starts the docking
+  and judges it:
 
-    staging leg (move.xml's, to {staging_pose})
-    -> stand still -> StartCharge -> WaitForDocking -> WaitForCharging
+    ChargeWithRetry (twice):
+      plan + staging leg (move.xml's, to {staging_pose})
+      -> stand still -> StartCharge -> WaitForDocking
+    -> WaitForCharging
 
   The goal's `pose` is the DOCK: the middle of its front face in the map,
   yaw pointing out of it — the same contract as the G23's charge.xml, whose
   pose is the charger's tag, so a CHARGE step sends one kind of pose to
   either robot. ComputeStagingPose facing_landmark stands the robot
-  `distance` out along that yaw, turned to face the dock: 1.0 m, the
-  Autonomous Charging Manual's start position. Neither the distance nor how
-  square the robot must stand is measured; the robot reports 0x8501-0x8503
-  (no location) when it cannot find the posts.
+  `distance` out along that yaw, turned to face the dock: 1.75 m (the
+  manual's ~1 m put the staging cell within the planner's block_radius of
+  the dock on robot01, 2026-11-30; /CHARGE docked from 1.5 m once that
+  day, 1.75 m is untried), not measured.
 
-  WaitForDocking reads charge_status (BasicStatus.Charge): SUCCESS at 2
-  (charging), FAILURE at 4 (error) or 5 (on the dock, not charging) or back
-  to 0 after 1 (entering), all reported during the run; docking_check.hpp
-  has why a stale value does not count. 90 s is a guess. WaitForCharging
-  then asks the battery, the same check as the G23's last step: the robot's
-  word that it is charging, then the current that says so. The M20's
-  battery_state is 1 Hz, so 15 s gives it a dozen samples.
+  On robot01 (2026-11-30, /CHARGE by hand) a docking read on charge_status
+  1 (entering) -> 2 (charging) in about 30 s, the robot sitting down on the
+  contacts by itself; started from a poor position it read 1 -> 4 (error)
+  -> 0 within 2 s, the robot still standing where it was.
 
-  No retry and no back-off: how the M20 leaves its dock is not known yet
-  (no stop_charge), and a failed docking leaves the robot wherever the
-  robot's own logic stopped it ("the robot stands in place and ends the
-  task", the manual). Failures after the staging leg are DOCK_FAILED with
-  the node's detail. Nothing here sends a motion key: the M20 docks in the
-  gait it stands in.
+  WaitForDocking reads charge_status (driver_manager's BasicStatus.Charge):
+  SUCCESS at 2, FAILURE at 4 or 5 (on the dock, not charging) or back to 0
+  after 1, all received during the run; docking_check.hpp has why a stale
+  value does not count. 90 s is three times the docking seen. WaitForCharging
+  then asks the battery; the M20's battery_state is 1 Hz, so 15 s gives it a
+  dozen samples.
 
-  A cmd_vel sent while the robot docks is forwarded by driver_manager and
-  would fight the docking: nothing in this tree drives after StartCharge.
+  The retry: a failed docking is most likely a poor start position, so the
+  second attempt plans and walks to the staging pose again before /CHARGE,
+  rather than resending it where the first one failed. The plan is made
+  explicitly at the top of each attempt, since the pipeline's IsPathValid
+  would otherwise keep the first attempt's path. Unguarded: a docking that
+  fails with the robot already sitting on the dock is walked off it by the
+  staging leg (no motion state is published to check). WaitForCharging is
+  outside the retry: a robot docked but not charging is not walked away.
+
+  A robot already on the dock (IsDocked) skips straight to WaitForCharging.
+  Failures are DOCK_FAILED with the node's detail. Leaving the dock is
+  undock.xml's, and the auto undock every M20 move / patrol tree starts
+  with (/CHARGE command 0); no motion key here. A cmd_vel sent while
+  the robot docks is forwarded by driver_manager and would fight the
+  docking: nothing in this tree drives after StartCharge.
 -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
     <Sequence name="Charge">
-      <!-- New goal, clean obstacle memory: move.xml's first node -->
-      <ForceSuccess>
-        <ClearEntireCostmap name="ClearDynamicOverlay-NewGoal" service_name="planner_server/Octo3D/clear_overlay" server_timeout="1000"/>
-      </ForceSuccess>
-      <!-- Staging leg: move.xml with goal="{staging_pose}"; see move.xml for the why -->
-      <PipelineSequence name="NavigateToStaging">
-        <RateController hz="1.0">
-          <RecoveryNode number_of_retries="1" name="ComputePathToPose">
-            <Fallback name="FallbackComputePathToPose">
-              <ReactiveSequence name="CheckIfNewPathNeeded">
-                <Inverter>
-                  <GlobalUpdatedGoal/>
-                </Inverter>
-                <IsPathValid path="{path}" server_timeout="100" blocked_time="10.0"/>
-              </ReactiveSequence>
-              <Sequence name="PlanToStaging">
-                <!-- {goal} is the dock: stage 1 m in front of it, facing it -->
-                <ComputeStagingPose dock_pose="{goal}" distance="1.0" facing_landmark="true" staging_pose="{staging_pose}"/>
-                <ComputePathToPose goal="{staging_pose}" path="{path}" planner_id="Octo3D"/>
-              </Sequence>
-            </Fallback>
-            <ForceSuccess>
-              <ClearEntireCostmap name="ClearDynamicOverlay-Context" service_name="planner_server/Octo3D/clear_overlay"/>
-            </ForceSuccess>
-          </RecoveryNode>
-        </RateController>
-        <RecoveryNode number_of_retries="4" retry_refill_time="60.0" name="FollowPath">
-          <FollowPath path="{path}" controller_id="FollowPath"/>
+      <!-- Already on the charger: nothing to walk to (a seated robot ignores
+           cmd_vel); only the battery check below -->
+      <Fallback name="DockUnlessDocked">
+        <IsDocked/>
+        <Sequence name="WalkAndDock">
+          <!-- New goal, clean obstacle memory: move.xml's first node -->
           <ForceSuccess>
-            <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+            <ClearEntireCostmap name="ClearDynamicOverlay-NewGoal" service_name="planner_server/Octo3D/clear_overlay" server_timeout="1000"/>
           </ForceSuccess>
-        </RecoveryNode>
-      </PipelineSequence>
 
-      <!-- The manual starts the docking from a robot standing still; the goal
-           check accepts a position while the gait may still be stepping -->
-      <SetBlackboard output_key="nav_status_msg" value="In front of the dock, standing still"/>
-      <Wait name="StandStillBeforeDocking" msec="2000"/>
+          <!-- Two attempts, each from a fresh walk to the staging pose (header, "The retry") -->
+          <RecoveryNode number_of_retries="1" name="ChargeWithRetry">
+            <Sequence name="StageAndDock">
+              <!-- A fresh plan each attempt; {goal} is the dock: stage 1.75 m in front of it, facing it -->
+              <SetBlackboard output_key="nav_status_msg" value="Planning to the charger"/>
+              <ComputeStagingPose dock_pose="{goal}" distance="1.75" facing_landmark="true" staging_pose="{staging_pose}"/>
+              <ComputePathToPose goal="{staging_pose}" path="{path}" planner_id="Octo3D"/>
 
-      <SetBlackboard output_key="nav_status_msg" value="Docking onto the charger"/>
-      <StartCharge server_timeout="1000"/>
-      <WaitForDocking timeout="90000"/>
+              <!-- Staging leg: move.xml with goal="{staging_pose}"; see move.xml for the why -->
+              <PipelineSequence name="NavigateToStaging">
+                <RateController hz="1.0">
+                  <RecoveryNode number_of_retries="1" name="ComputePathToPose">
+                    <Fallback name="FallbackComputePathToPose">
+                      <ReactiveSequence name="CheckIfNewPathNeeded">
+                        <Inverter>
+                          <GlobalUpdatedGoal/>
+                        </Inverter>
+                        <IsPathValid path="{path}" server_timeout="100" blocked_time="10.0"/>
+                      </ReactiveSequence>
+                      <Sequence name="PlanToStaging">
+                        <ComputeStagingPose dock_pose="{goal}" distance="1.75" facing_landmark="true" staging_pose="{staging_pose}"/>
+                        <ComputePathToPose goal="{staging_pose}" path="{path}" planner_id="Octo3D"/>
+                      </Sequence>
+                    </Fallback>
+                    <ForceSuccess>
+                      <ClearEntireCostmap name="ClearDynamicOverlay-Context" service_name="planner_server/Octo3D/clear_overlay"/>
+                    </ForceSuccess>
+                  </RecoveryNode>
+                </RateController>
+                <RecoveryNode number_of_retries="4" retry_refill_time="60.0" name="FollowPath">
+                  <FollowPath path="{path}" controller_id="FollowPath"/>
+                  <ForceSuccess>
+                    <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+                  </ForceSuccess>
+                </RecoveryNode>
+              </PipelineSequence>
+
+              <!-- The manual starts the docking from a robot standing still; the goal
+                   check accepts a position while the gait may still be stepping -->
+              <SetBlackboard output_key="nav_status_msg" value="In front of the dock, standing still"/>
+              <Wait name="StandStillBeforeDocking" msec="2000"/>
+
+              <SetBlackboard output_key="nav_status_msg" value="Docking onto the charger"/>
+              <StartCharge command="1" server_timeout="2000"/>
+              <WaitForDocking timeout="90000"/>
+            </Sequence>
+
+            <!-- Before the second attempt: clean obstacle memory for its plan -->
+            <Sequence name="BeforeRetry">
+              <SetBlackboard output_key="nav_status_msg" value="Docking failed: walking back to the staging pose to try again"/>
+              <ForceSuccess>
+                <ClearEntireCostmap name="ClearDynamicOverlay-Retry" service_name="planner_server/Octo3D/clear_overlay"/>
+              </ForceSuccess>
+            </Sequence>
+          </RecoveryNode>
+        </Sequence>
+      </Fallback>
 
       <SetBlackboard output_key="nav_status_msg" value="Checking that the battery is charging"/>
       <WaitForCharging hold_time="2000" timeout="15000" full_percentage="0.95"/>

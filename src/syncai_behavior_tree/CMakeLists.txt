@@ -18,6 +18,8 @@ find_package(rclcpp_lifecycle REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
+# The M20's own /CHARGE, for StartCharge only (src/third-party/sdk_deploy)
+find_package(drdds REQUIRED)
 # For CLIENT types only: SetMotionKey (the gait nodes, 2026-10) and
 # ComputePathToPose / ComputePathThroughPoses (2026-11). The numeric error codes belong to the action being served, so no
 # BT node reads NavigateToGoal's constants -- the node -> code table stays in
@@ -114,7 +116,7 @@ add_library(syncai_wait_for_charging_action_bt_node SHARED
   plugins/action/wait_for_charging.cpp)
 list(APPEND plugin_libs syncai_wait_for_charging_action_bt_node)
 
-# The M20's charge (2026-11-30): its own docking, started and followed
+# The M20's charge (2026-11-30): its own docking (/CHARGE), started and followed
 add_library(syncai_start_charge_service_bt_node SHARED
   plugins/action/start_charge_service.cpp)
 list(APPEND plugin_libs syncai_start_charge_service_bt_node)
@@ -141,6 +143,11 @@ add_library(syncai_globally_updated_goal_condition_bt_node SHARED
   plugins/condition/globally_updated_goal_condition.cpp)
 list(APPEND plugin_libs syncai_globally_updated_goal_condition_bt_node)
 
+# The M20's auto undock (2026-11-30): on the dock by charge_status
+add_library(syncai_is_docked_condition_bt_node SHARED
+  plugins/condition/is_docked_condition.cpp)
+list(APPEND plugin_libs syncai_is_docked_condition_bt_node)
+
 # Behavior Tree decorator node plugins
 add_library(syncai_rate_controller_bt_node SHARED
   plugins/decorator/rate_controller.cpp)
@@ -154,6 +161,7 @@ foreach(bt_plugin ${plugin_libs})
   ament_target_dependencies(${bt_plugin} ${dependencies})
   target_compile_definitions(${bt_plugin} PRIVATE BT_PLUGIN_EXPORT)
 endforeach()
+ament_target_dependencies(syncai_start_charge_service_bt_node drdds)
 
 install(
   TARGETS ${library_name}
@@ -191,7 +199,7 @@ if(BUILD_TESTING)
   ament_add_gtest(test_charging_check test/test_charging_check.cpp)
   target_include_directories(test_charging_check PRIVATE include)
 
-  # ROS-free: WaitForDocking's judgement of charge_status.
+  # ROS-free: WaitForDocking / WaitForUndocking / IsDocked's judgement of charge_status.
   ament_add_gtest(test_docking_check test/test_docking_check.cpp)
   target_include_directories(test_docking_check PRIVATE include)
 endif()

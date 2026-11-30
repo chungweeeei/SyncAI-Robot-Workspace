@@ -103,6 +103,8 @@ The nav session's windows are the G23's: `camera_feeder` has no
 `/dev/syncai/camera0` to open on an M20 and respawns every 2 s, and
 `landmark_detector` idles. `charge.xml` is per model
 (`syncai_task_runner/behavior_trees/models/`): the M20's (2026-11-30, not yet
-run) walks to 1 m in front of the dock and lets the robot dock itself
-(`start_charge`, UDP 2/24, unverified). The console's mesh
+run as a tree; `/CHARGE` docked robot01 by hand) walks to 1.75 m in front of
+the dock and lets the robot dock itself (the vendor's `/CHARGE`), twice at
+most; `undock.xml` and the M20's own `move.xml` / `patrol.xml` leave the dock
+first (`/CHARGE` command 0). The console's mesh
 (`scripts/urdf2glb.py` on `M20.urdf`) is not built.

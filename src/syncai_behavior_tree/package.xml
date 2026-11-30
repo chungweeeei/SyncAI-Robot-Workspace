@@ -19,6 +19,9 @@
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
+  <!-- StartCharge's /CHARGE (the M20's own docking): DEEP Robotics' types,
+       src/third-party/sdk_deploy/src/drdds, from third-party-sparse.repos -->
+  <depend>drdds</depend>
   <!-- Client types only (SetMotionKey, the planner actions);
        no BT node reads an action's error-code constants. -->
   <depend>syncai_common</depend>

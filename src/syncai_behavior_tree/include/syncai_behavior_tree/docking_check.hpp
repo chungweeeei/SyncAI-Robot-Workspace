@@ -81,8 +81,55 @@ public:
     }
   }
 
+  /// On the dock, for IsDocked: charging, or on the contacts and not charging
+  static bool isDocked(uint8_t value) { return value == kCharging || value == kDockedNotCharging; }
+
 private:
   bool entered_{false};
+};
+
+/**
+ * @brief WaitForUndocking's judgement: a robot leaving its dock after its
+ * own undock command (the M20's /CHARGE command 0), read off the same
+ * latched `charge_status`. On robot01 (2026-11-30) it went 2 -> 3 (exiting)
+ * -> 0 in about 12 s, the robot standing about 1.5 m out.
+ * - IDLE is off the dock: received during the run, or held at the start (it
+ *   left already; IsDocked asked just before, so it is not stale).
+ * - ERROR during the run fails; so does CHARGING / DOCKED_NOT_CHARGING after
+ *   EXITING (it went back on).
+ * Anything else keeps waiting; the timeout is the caller's.
+ */
+class UndockingCheck
+{
+public:
+  enum class Verdict { kWaiting, kUndocked, kFailed };
+
+  Verdict start(bool has_value, uint8_t value)
+  {
+    exiting_ = has_value && value == DockingCheck::kExiting;
+    return has_value && value == DockingCheck::kIdle ? Verdict::kUndocked : Verdict::kWaiting;
+  }
+
+  Verdict add(uint8_t value)
+  {
+    switch (value) {
+      case DockingCheck::kIdle:
+        return Verdict::kUndocked;
+      case DockingCheck::kExiting:
+        exiting_ = true;
+        return Verdict::kWaiting;
+      case DockingCheck::kError:
+        return Verdict::kFailed;
+      case DockingCheck::kCharging:
+      case DockingCheck::kDockedNotCharging:
+        return exiting_ ? Verdict::kFailed : Verdict::kWaiting;
+      default:
+        return Verdict::kWaiting;
+    }
+  }
+
+private:
+  bool exiting_{false};
 };
 
 }  // namespace syncai_behavior_tree

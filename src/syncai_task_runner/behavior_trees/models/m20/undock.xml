@@ -1,0 +1,30 @@
+<!--
+  The Lynx M20's undock (2026-11-30): leave the charger and stand in front
+  of it. The robot's own undock (/CHARGE command 0) stands it up and walks
+  it about 1.5 m out (robot01, ~12 s: charge_status 2 -> 3 -> 0); this tree
+  sends it and waits for idle. Not on the dock (IsDocked fails): SUCCESS at
+  once, nothing sent. The goal's pose is not used. Failures are DOCK_FAILED
+  (Undock: /CHARGE did not take the command; WaitForUndocking: an error, the
+  robot back on the dock, or no idle within 30 s).
+
+  Every M20 move / patrol tree starts with the same block, so a MOVE off
+  the charger needs no undock step before it.
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <Sequence name="UndockOnly">
+      <!-- Auto undock: on the charger (charge_status charging / on the
+           contacts), leave it first; the robot ignores cmd_vel while it sits there -->
+      <Fallback name="UndockIfDocked">
+        <Inverter>
+          <IsDocked/>
+        </Inverter>
+        <Sequence name="Undock">
+          <SetBlackboard output_key="nav_status_msg" value="Leaving the charger"/>
+          <Undock server_timeout="2000"/>
+          <WaitForUndocking timeout="30000"/>
+        </Sequence>
+      </Fallback>
+    </Sequence>
+  </BehaviorTree>
+</root>

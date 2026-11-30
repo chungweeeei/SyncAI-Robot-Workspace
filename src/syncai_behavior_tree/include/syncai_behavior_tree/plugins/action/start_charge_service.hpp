@@ -4,33 +4,56 @@
 #include <memory>
 #include <string>
 
-#include "std_srvs/srv/trigger.hpp"
+#include "drdds/srv/std_srv_int32.hpp"
 #include "syncai_behavior_tree/bt_service_node.hpp"
 
 namespace syncai_behavior_tree
 {
 
 /**
- * @brief Calls syncai_driver_manager's `start_charge` (std_srvs/Trigger):
- * the robot's own docking, for a robot that docks itself (the Lynx M20).
+ * @brief Calls the Lynx M20's own `/CHARGE` (`drdds/srv/StdSrvInt32`, the
+ * vendor's absolute name on its DDS domain): the robot's own docking, from
+ * about 1 m in front of the dock, facing it.
  *
- * `success` means the command left (driver_manager answers on sending);
- * how the docking goes is on `charge_status`, which WaitForDocking reads.
- * A refusal (LOCKED, a robot with no docking of its own) is FAILURE with
- * the driver's message; a silent driver is unattributed, as SetMotionKey's.
+ * `result` 1 means the robot took the command, not that it docked: how the
+ * docking goes is driver_manager's `charge_status`, which WaitForDocking
+ * reads. Any other result is FAILURE; a silent server is unattributed.
  */
-class StartChargeService : public BtServiceNode<std_srvs::srv::Trigger>
+class StartChargeService : public BtServiceNode<drdds::srv::StdSrvInt32>
 {
 public:
   StartChargeService(const std::string & service_node_name, const BT::NodeConfiguration & conf);
 
   void on_tick() override;
 
-  BT::NodeStatus on_completion(std::shared_ptr<std_srvs::srv::Trigger::Response> response) override;
+  BT::NodeStatus on_completion(
+    std::shared_ptr<drdds::srv::StdSrvInt32::Response> response) override;
 
   void on_timeout() override;
 
-  static BT::PortsList providedPorts() { return providedBasicPorts({}); }
+  static BT::PortsList providedPorts()
+  {
+    return providedBasicPorts(
+      {BT::InputPort<int>("command", 1, "/CHARGE's command; 1 starts the docking")});
+  }
+};
+
+/**
+ * @brief The same call with `command` 0: the M20 leaves its dock by itself
+ * (stands up, walks about 1.5 m out; robot01, 2026-11-30). Its own type so
+ * that a tree cannot dock by leaving `command` out, and so that a refusal
+ * reads as an undocking failure; WaitForUndocking follows it.
+ */
+class UndockService : public StartChargeService
+{
+public:
+  using StartChargeService::StartChargeService;
+
+  static BT::PortsList providedPorts()
+  {
+    return providedBasicPorts(
+      {BT::InputPort<int>("command", 0, "/CHARGE's command; 0 leaves the dock")});
+  }
 };
 
 }  // namespace syncai_behavior_tree

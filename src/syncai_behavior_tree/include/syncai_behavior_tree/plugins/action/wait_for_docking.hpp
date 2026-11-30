@@ -28,7 +28,10 @@ namespace syncai_behavior_tree
 class WaitForDocking : public BT::StatefulActionNode
 {
 public:
-  WaitForDocking(const std::string & name, const BT::NodeConfiguration & conf);
+  WaitForDocking(const std::string & name, const BT::NodeConfiguration & conf)
+  : WaitForDocking(name, conf, false)
+  {
+  }
 
   static BT::PortsList providedPorts()
   {
@@ -42,9 +45,20 @@ public:
   BT::NodeStatus onRunning() override;
   void onHalted() override;
 
+protected:
+  /// `undock`: WaitForUndocking's run, judged by UndockingCheck
+  WaitForDocking(const std::string & name, const BT::NodeConfiguration & conf, bool undock);
+
 private:
+  enum class Outcome { kWaiting, kDone, kFailed };
+
+  Outcome startCheck();
+  Outcome addToCheck(uint8_t value);
   void onStatus(std_msgs::msg::UInt8::ConstSharedPtr msg);
   void fail(const std::string & msg);
+
+  const bool undock_;
+  const char * tag_;  // the log prefix
 
   rclcpp::Node::SharedPtr node_;
   rclcpp::CallbackGroup::SharedPtr callback_group_;
@@ -54,11 +68,34 @@ private:
   // The callback runs on the tick's thread (spin_some), so no lock.
   bool running_{false};
   std::optional<uint8_t> latest_;
-  DockingCheck check_;
-  DockingCheck::Verdict verdict_{DockingCheck::Verdict::kWaiting};
+  DockingCheck dock_check_;
+  UndockingCheck undock_check_;
+  Outcome outcome_{Outcome::kWaiting};
   std::string seen_;  // the values received during the run, for the log
   std::chrono::steady_clock::time_point start_;
   std::chrono::steady_clock::time_point deadline_;
+};
+
+/**
+ * @brief RUNNING until a robot that left its dock on its own undock command
+ * reports idle on `charge_status`, then SUCCESS; FAILURE on an error, on
+ * going back onto the dock, or after `timeout` ms (UndockingCheck).
+ */
+class WaitForUndocking : public WaitForDocking
+{
+public:
+  WaitForUndocking(const std::string & name, const BT::NodeConfiguration & conf)
+  : WaitForDocking(name, conf, true)
+  {
+  }
+
+  static BT::PortsList providedPorts()
+  {
+    return {
+      BT::InputPort<int>("timeout", 30000, "Milliseconds before giving up with FAILURE"),
+      BT::InputPort<std::string>("topic", "charge_status", "std_msgs/UInt8 topic, relative"),
+    };
+  }
 };
 
 }  // namespace syncai_behavior_tree

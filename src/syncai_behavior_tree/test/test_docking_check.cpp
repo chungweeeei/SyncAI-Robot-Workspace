@@ -3,6 +3,7 @@
 #include "syncai_behavior_tree/docking_check.hpp"
 
 using syncai_behavior_tree::DockingCheck;
+using syncai_behavior_tree::UndockingCheck;
 using Verdict = DockingCheck::Verdict;
 
 TEST(DockingCheck, EnteringThenChargingSucceeds)
@@ -57,4 +58,46 @@ TEST(DockingCheck, ExitingAndUnknownKeepWaiting)
   EXPECT_EQ(check.add(DockingCheck::kExiting), Verdict::kWaiting);
   EXPECT_EQ(check.add(42), Verdict::kWaiting);
   EXPECT_STREQ(DockingCheck::name(42), "unknown");
+}
+
+TEST(DockingCheck, DockedIsChargingOrOnTheContacts)
+{
+  EXPECT_TRUE(DockingCheck::isDocked(DockingCheck::kCharging));
+  EXPECT_TRUE(DockingCheck::isDocked(DockingCheck::kDockedNotCharging));
+  EXPECT_FALSE(DockingCheck::isDocked(DockingCheck::kIdle));
+  EXPECT_FALSE(DockingCheck::isDocked(DockingCheck::kEntering));
+  EXPECT_FALSE(DockingCheck::isDocked(DockingCheck::kExiting));
+  EXPECT_FALSE(DockingCheck::isDocked(DockingCheck::kError));
+}
+
+TEST(UndockingCheck, ChargingExitingIdleSucceeds)
+{
+  UndockingCheck check;
+  EXPECT_EQ(check.start(true, DockingCheck::kCharging), UndockingCheck::Verdict::kWaiting);
+  EXPECT_EQ(check.add(DockingCheck::kExiting), UndockingCheck::Verdict::kWaiting);
+  EXPECT_EQ(check.add(DockingCheck::kIdle), UndockingCheck::Verdict::kUndocked);
+}
+
+TEST(UndockingCheck, IdleAtTheStartIsAlreadyOff)
+{
+  UndockingCheck check;
+  EXPECT_EQ(check.start(true, DockingCheck::kIdle), UndockingCheck::Verdict::kUndocked);
+  EXPECT_EQ(check.start(false, 0), UndockingCheck::Verdict::kWaiting);
+}
+
+TEST(UndockingCheck, ErrorOrBackOnTheDockFails)
+{
+  UndockingCheck check;
+  check.start(true, DockingCheck::kCharging);
+  EXPECT_EQ(check.add(DockingCheck::kError), UndockingCheck::Verdict::kFailed);
+
+  check.start(true, DockingCheck::kCharging);
+  // Charging again before any exiting: the command not taken yet, keep waiting
+  EXPECT_EQ(check.add(DockingCheck::kCharging), UndockingCheck::Verdict::kWaiting);
+  check.add(DockingCheck::kExiting);
+  EXPECT_EQ(check.add(DockingCheck::kCharging), UndockingCheck::Verdict::kFailed);
+
+  // Exiting held at the start counts too
+  check.start(true, DockingCheck::kExiting);
+  EXPECT_EQ(check.add(DockingCheck::kDockedNotCharging), UndockingCheck::Verdict::kFailed);
 }
