@@ -622,7 +622,7 @@ reflector posts and walk onto the contacts, where it sits down. The goal's
 `pose` is the dock (the middle of its front face, yaw out of it), so the
 backend sends one kind of pose to either robot.
 
-`ChargeWithRetry`, twice: plan + staging leg to 2.0 m in front of the dock,
+`ChargeWithRetry`, twice: plan + staging leg to 1.75 m in front of the dock,
 facing it (`ComputeStagingPose facing_landmark`) → `Wait 2000` (standing
 still) → `StartCharge` (`/CHARGE`) → `WaitForDocking` (`charge_status`:
 SUCCESS at charging, FAILURE at error, at "on the dock, not charging", or

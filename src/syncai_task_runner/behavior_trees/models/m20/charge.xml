@@ -14,10 +14,10 @@
   yaw pointing out of it — the same contract as the G23's charge.xml, whose
   pose is the charger's tag, so a CHARGE step sends one kind of pose to
   either robot. ComputeStagingPose facing_landmark stands the robot
-  `distance` out along that yaw, turned to face the dock: 2.0 m (the
+  `distance` out along that yaw, turned to face the dock: 1.75 m (the
   manual's ~1 m put the staging cell within the planner's block_radius of
   the dock on robot01, 2026-11-30; /CHARGE docked from 1.5 m and 1.75 m that
-  day, 2.0 m is untried), not measured.
+  day), not measured.
 
   On robot01 (2026-11-30, /CHARGE by hand) a docking read on charge_status
   1 (entering) -> 2 (charging) in about 30 s, the robot sitting down on the
@@ -63,9 +63,9 @@
           <!-- Two attempts, each from a fresh walk to the staging pose (header, "The retry") -->
           <RecoveryNode number_of_retries="1" name="ChargeWithRetry">
             <Sequence name="StageAndDock">
-              <!-- A fresh plan each attempt; {goal} is the dock: stage 2.0 m in front of it, facing it -->
+              <!-- A fresh plan each attempt; {goal} is the dock: stage 1.75 m in front of it, facing it -->
               <SetBlackboard output_key="nav_status_msg" value="Planning to the charger"/>
-              <ComputeStagingPose dock_pose="{goal}" distance="2.0" facing_landmark="true" staging_pose="{staging_pose}"/>
+              <ComputeStagingPose dock_pose="{goal}" distance="1.75" facing_landmark="true" staging_pose="{staging_pose}"/>
               <ComputePathToPose goal="{staging_pose}" path="{path}" planner_id="Octo3D"/>
 
               <!-- Staging leg: move.xml with goal="{staging_pose}"; see move.xml for the why -->
@@ -80,7 +80,7 @@
                         <IsPathValid path="{path}" server_timeout="100" blocked_time="10.0"/>
                       </ReactiveSequence>
                       <Sequence name="PlanToStaging">
-                        <ComputeStagingPose dock_pose="{goal}" distance="2.0" facing_landmark="true" staging_pose="{staging_pose}"/>
+                        <ComputeStagingPose dock_pose="{goal}" distance="1.75" facing_landmark="true" staging_pose="{staging_pose}"/>
                         <ComputePathToPose goal="{staging_pose}" path="{path}" planner_id="Octo3D"/>
                       </Sequence>
                     </Fallback>
