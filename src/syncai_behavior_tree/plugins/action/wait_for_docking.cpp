@@ -86,8 +86,7 @@ BT::NodeStatus WaitForDocking::onRunning()
     running_ = false;
     fail(
       std::string("the robot reported a failed ") + (undock_ ? "undocking" : "docking") +
-      " after " +
-      std::to_string(static_cast<int>(std::lround(secondsSince(start_)))) + " s (" +
+      " after " + std::to_string(static_cast<int>(std::lround(secondsSince(start_)))) + " s (" +
       sub_->get_topic_name() + ": " + seen_ + ")");
     return BT::NodeStatus::FAILURE;
   }
@@ -95,8 +94,7 @@ BT::NodeStatus WaitForDocking::onRunning()
     running_ = false;
     fail(
       std::string("the robot did not report ") + (undock_ ? "leaving the dock" : "charging") +
-      " within " +
-      std::to_string(static_cast<int>(std::lround(secondsSince(start_)))) + " s (" +
+      " within " + std::to_string(static_cast<int>(std::lround(secondsSince(start_)))) + " s (" +
       sub_->get_topic_name() + ": " + (seen_.empty() ? std::string("no change") : seen_) +
       "; last " + (latest_ ? describe(*latest_) : std::string("nothing received")) + ")");
     return BT::NodeStatus::FAILURE;
