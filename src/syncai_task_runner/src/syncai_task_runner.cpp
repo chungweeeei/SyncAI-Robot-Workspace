@@ -34,6 +34,8 @@ TaskRunner::TaskRunner(rclcpp::NodeOptions options)
     "syncai_detect_landmark_action_bt_node",
     "syncai_track_pose_action_bt_node",
     "syncai_wait_for_charging_action_bt_node",
+    "syncai_start_charge_service_bt_node",
+    "syncai_wait_for_docking_action_bt_node",
   };
 
   syncai_util::declare_parameter_if_not_declared(

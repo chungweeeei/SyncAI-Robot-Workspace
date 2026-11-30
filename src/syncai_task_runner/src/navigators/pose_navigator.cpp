@@ -90,6 +90,13 @@ const std::map<std::string, std::pair<uint16_t, const char *>> kStageByFailedNod
   // stands the robot up and tries again. The detail has the last sample.
   {"WaitForCharging",
    {GoalResult::DOCK_FAILED, "Charging failed: on the charger, but the battery is not charging"}},
+  // The M20's charge.xml (2026-11-30): the robot docks itself. A refused
+  // start_charge (LOCKED) is StartCharge's; the robot's own report of a
+  // failed docking (charge_status), or none within the timeout, WaitForDocking's.
+  {"StartCharge",
+   {GoalResult::DOCK_FAILED, "Charging failed: the robot refused the docking command"}},
+  {"WaitForDocking",
+   {GoalResult::DOCK_FAILED, "Charging failed: the robot did not dock onto the charger"}},
 };
 
 // The planner's own reasons (2026-11): ComputePathToPose's error_code, which

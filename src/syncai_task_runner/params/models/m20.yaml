@@ -3,8 +3,8 @@
 # is m20 (config/models/README.md has the layering).
 #
 # FIRST VALUES (2026-11-25). move.xml and patrol.xml name no gait and run as
-# they are; charge.xml is per model (behavior_trees/models/), and an M20 has
-# none yet, so a charge goal is rejected rather than run the G23's.
+# they are; charge.xml is per model (behavior_trees/models/m20/charge.xml:
+# the M20 docks itself).
 
 /**/task_runner:
   ros__parameters:

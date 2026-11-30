@@ -216,7 +216,8 @@ The goal's `behavior_tree`, resolved: a bare name against
 absolute path as is; empty = `default_bt_xml`, i.e. `move.xml`. `robot_model`
 is a read-only parameter the launch sets from the INI's `[system]
 robot_model` (default `g23`). A tree that drives one robot's gait exists only
-under `models/` — `charge.xml` is `models/g23/charge.xml` — so a model without
+under `models/` — `charge.xml` is `models/g23/charge.xml` and
+`models/m20/charge.xml` — so a model without
 its own copy gets a rejected goal (ABORTED, `error_code` NONE, logged with the
 path it looked for), never another robot's tree; `move.xml` and `patrol.xml`
 name no gait and are shared. Each goal logs the file it runs. A preempt is compared against the running tree after
@@ -511,8 +512,8 @@ After `params/task_runner_params.yaml` the launch loads
 this package's file is the G23's): `lidar_height`, which another kind of robot
 must set. A model with no file fails the launch (`config/models/README.md`);
 `model_params_file:=` points at another file. The trees are per model only
-where they must be (see "Which tree a goal runs"): `charge.xml` is the G23's
-alone, and an M20 has none yet.
+where they must be (see "Which tree a goal runs"): `charge.xml`, one per
+model ("Charging on an M20").
 
 Both byobu sessions start it after `sleep 10` — the longest delay in the stack,
 because the BT is constructed at startup and **every action and service it
@@ -607,6 +608,29 @@ ros2 action send_goal /<robot_id>/navigate_to_goal syncai_common/action/Navigate
 `always_reload_bt_xml: false` compares the file name string, so send it the
 same way every time; alternating move and charge goals reconstructs the tree on
 each switch (milliseconds, every server already up).
+
+
+## Charging on an M20
+
+`behavior_trees/models/m20/charge.xml` (2026-11-30, **not yet run on a
+robot**), by the same `behavior_tree: charge.xml`. The Lynx M20 docks itself:
+from about 1 m in front of its dock, facing it, one command makes it find the
+dock's two reflector posts and walk onto the contacts. The goal's `pose` is
+the dock (the middle of its front face, yaw out of it), so the backend sends
+one kind of pose to either robot.
+
+staging leg to 1.0 m in front of the dock, facing it (`ComputeStagingPose
+facing_landmark`) → `Wait 2000` (standing still) → `StartCharge`
+(`syncai_driver_manager`'s `start_charge`, UDP `2/24`) → `WaitForDocking`
+(`charge_status`: SUCCESS at charging, FAILURE at error, at "on the dock, not
+charging", or back to idle after entering, all during the run; 90 s) →
+`WaitForCharging` (`battery_state`, 2 s of charging within 15 s).
+
+No retry, no back-off and no motion key: how the M20 leaves its dock is not
+known yet (`2/24` is in no command section of the vendor's manual, only in an
+appendix sample). A failure after the staging leg is `DOCK_FAILED`
+(`StartCharge`: the command refused, e.g. `LOCKED`; `WaitForDocking`: the
+robot's own report, with the values seen, or none within the timeout).
 
 ## Gotchas
 

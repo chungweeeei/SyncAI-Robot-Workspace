@@ -114,6 +114,15 @@ add_library(syncai_wait_for_charging_action_bt_node SHARED
   plugins/action/wait_for_charging.cpp)
 list(APPEND plugin_libs syncai_wait_for_charging_action_bt_node)
 
+# The M20's charge (2026-11-30): its own docking, started and followed
+add_library(syncai_start_charge_service_bt_node SHARED
+  plugins/action/start_charge_service.cpp)
+list(APPEND plugin_libs syncai_start_charge_service_bt_node)
+
+add_library(syncai_wait_for_docking_action_bt_node SHARED
+  plugins/action/wait_for_docking.cpp)
+list(APPEND plugin_libs syncai_wait_for_docking_action_bt_node)
+
 # Behavior Tree control node plugins
 add_library(syncai_pipeline_sequence_bt_node SHARED
   plugins/control/pipeline_sequence.cpp)
@@ -181,6 +190,10 @@ if(BUILD_TESTING)
   # ROS-free: WaitForCharging's judgement of the battery samples.
   ament_add_gtest(test_charging_check test/test_charging_check.cpp)
   target_include_directories(test_charging_check PRIVATE include)
+
+  # ROS-free: WaitForDocking's judgement of charge_status.
+  ament_add_gtest(test_docking_check test/test_docking_check.cpp)
+  target_include_directories(test_docking_check PRIVATE include)
 endif()
 
 ament_export_include_directories(include)
