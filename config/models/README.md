@@ -123,8 +123,11 @@ files state and no code checks.
 
 ## What is not here
 
-A params file cannot carry everything that differs between models. Today these
-are still the G23's for every robot: `charge.xml`'s motion keys, the windows of
+A params file cannot carry everything that differs between models. A behavior
+tree that drives one robot's gait is per model in its own way:
+`syncai_task_runner/behavior_trees/models/<robot_model>/`, with no shared copy
+(`charge.xml`). Today these
+are still the G23's for every robot: the windows of
 `config/sessions/*.yaml`, the C++ defaults behind the params, the devices in
 `docker-compose.robots.yml`, and two out-of-tree packages' own params
 (`syncai_camera_feeder`, `syncai_landmark_detection`) — each of those repos

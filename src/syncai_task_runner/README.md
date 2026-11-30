@@ -44,7 +44,7 @@ The package is split into a **host node** and **navigators**:
 | `PoseNavigator<ActionT>` (`navigators/pose_navigator.{hpp,cpp}`) | The concrete navigator: loads `move.xml` (or `patrol.xml`), computes feedback, fills the result. One template, four explicit instantiations — `NavigateToPoseNavigator` (`nav2_msgs`), `NavigateToGoalNavigator` (`syncai_common`) and, since 2026-11, the patrol route's `NavigateThroughPosesNavigator` (`nav2_msgs`) and `NavigateThroughGoalsNavigator` (`syncai_common`). The places they differ (action name, whether the result has `error_code`, which one owns the rviz `goal_pose` subscriber, one `pose` or a list of `poses`, the default tree) sit in a `PoseNavigatorTraits<ActionT>` specialisation behind `if constexpr`. The actions share field names on purpose; that is what lets one body compile for all four. |
 | `behavior_trees/move.xml` | The default tree: `Octo3D` + `FollowPath` (MPPI) — see "Which tree a goal runs" |
 | `behavior_trees/patrol.xml` | `navigate_through_poses`' default tree (2026-11): `move.xml` planning through the waypoints still ahead — see "The patrol route" |
-| `behavior_trees/charge.xml` | The charge tree (2026-11): staging in front of the charger's tag, then the last metre on the tag itself ("Charging") |
+| `behavior_trees/models/g23/charge.xml` | The G23's charge tree (2026-11): staging in front of the charger's tag, then the last metre on the tag itself ("Charging") |
 
 `Navigator` is templated on the action type because each navigator binds a
 different one. With two of them the `NavigatorMutex` is load-bearing: the two
@@ -211,9 +211,15 @@ it, by flipping two flags in `PoseNavigatorTraits`.
 
 ### Which tree a goal runs
 
-The goal's `behavior_tree`, resolved: a bare name against `behavior_trees/`,
-an absolute path as is, empty = `default_bt_xml`, i.e. `move.xml`. Each goal
-logs the file it runs. A preempt is compared against the running tree after
+The goal's `behavior_tree`, resolved: a bare name against
+`behavior_trees/models/<robot_model>/` first, then `behavior_trees/`; an
+absolute path as is; empty = `default_bt_xml`, i.e. `move.xml`. `robot_model`
+is a read-only parameter the launch sets from the INI's `[system]
+robot_model` (default `g23`). A tree that drives one robot's gait exists only
+under `models/` — `charge.xml` is `models/g23/charge.xml` — so a model without
+its own copy gets a rejected goal (ABORTED, `error_code` NONE, logged with the
+path it looked for), never another robot's tree; `move.xml` and `patrol.xml`
+name no gait and are shared. Each goal logs the file it runs. A preempt is compared against the running tree after
 the same resolution, so a preempt naming a different `behavior_tree` is
 refused.
 
@@ -504,8 +510,9 @@ After `params/task_runner_params.yaml` the launch loads
 `[system] robot_model` names (absent = `g23`, whose file holds no key because
 this package's file is the G23's): `lidar_height`, which another kind of robot
 must set. A model with no file fails the launch (`config/models/README.md`);
-`model_params_file:=` points at another file. The trees are not per model:
-`charge.xml`'s motion keys are the G23 gait controller's.
+`model_params_file:=` points at another file. The trees are per model only
+where they must be (see "Which tree a goal runs"): `charge.xml` is the G23's
+alone, and an M20 has none yet.
 
 Both byobu sessions start it after `sleep 10` — the longest delay in the stack,
 because the BT is constructed at startup and **every action and service it
@@ -543,7 +550,8 @@ restore runs, so a cancelled gait switch leaves MPC on.
 
 ## Charging
 
-`behavior_trees/charge.xml` (2026-11), by `behavior_tree: charge.xml`. The
+`behavior_trees/models/g23/charge.xml` (2026-11), by `behavior_tree: charge.xml`
+on a G23. The
 goal's `pose` is the **charger's tag** in the map, its yaw pointing out of
 its face (what the console's Charger waypoint stores) — not where the robot
 ends. `dock.xml` (gone 2026-11-12) with that pose would have ended wherever the map

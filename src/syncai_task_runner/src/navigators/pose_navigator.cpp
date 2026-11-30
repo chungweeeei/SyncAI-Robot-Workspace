@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <limits>
 #include <map>
 #include <memory>
@@ -119,20 +120,24 @@ const std::map<uint16_t, const char *> kPlanningSentenceByCode = {
 };
 
 // NavigateToGoal.behavior_tree, as the client sent it, to the file to load.
-// A bare file name ("patrol.xml") resolves against this package's own
-// behavior_trees/ directory, so the backend does not have to embed the
-// install prefix -- a workspace-layout detail nothing else here exposes.
-// Anything with a '/' is a path and goes through unchanged (loadBehaviorTree
-// is a plain std::ifstream open: no search of its own). Also applied to a
-// preempting goal's name before the same-tree comparison, or "patrol.xml"
-// against a running absolute-path patrol would read as a different tree.
-std::string resolveBtFilename(const std::string & requested)
+// A bare name resolves against this package's behavior_trees/, so the backend
+// never embeds the install prefix: models/<robot_model>/<name> first, then
+// <name>. A tree that drives one robot's gait (charge.xml) exists only under
+// models/, so another model gets a missing file -- a rejected goal -- never
+// that robot's tree. Anything with a '/' is a path and goes through as is.
+// Also used for a preempt's same-tree comparison, so both sides match.
+std::string resolveBtFilename(const std::string & requested, const std::string & robot_model)
 {
   if (requested.empty() || requested.find('/') != std::string::npos) {
     return requested;
   }
-  return ament_index_cpp::get_package_share_directory("syncai_task_runner") + "/behavior_trees/" +
-         requested;
+  const std::string dir =
+    ament_index_cpp::get_package_share_directory("syncai_task_runner") + "/behavior_trees/";
+  const std::string model_file = dir + "models/" + robot_model + "/" + requested;
+  if (std::filesystem::exists(model_file)) {
+    return model_file;
+  }
+  return dir + requested;
 }
 
 FailureReason readFailureReason(const BT::Blackboard::Ptr & blackboard)
@@ -224,6 +229,15 @@ bool PoseNavigator<ActionT>::configure(
   }
   path_blackboard_id_ = node->get_parameter("path_blackboard_id").as_string();
 
+  // Which models/<robot_model>/ a bare tree name looks in first (the launch
+  // sets it from the INI's [system] robot_model).
+  if (!node->has_parameter("robot_model")) {
+    rcl_interfaces::msg::ParameterDescriptor descriptor;
+    descriptor.read_only = true;
+    node->declare_parameter("robot_model", std::string("g23"), descriptor);
+  }
+  robot_model_ = node->get_parameter("robot_model").as_string();
+
   odom_smoother_ = odom_smoother;
 
   if constexpr (Traits::kThroughPoses) {
@@ -296,7 +310,7 @@ bool PoseNavigator<ActionT>::cleanup()
 template <class ActionT>
 std::string PoseNavigator<ActionT>::selectBtFilename(const std::string & requested) const
 {
-  std::string filename = resolveBtFilename(requested);
+  std::string filename = resolveBtFilename(requested, robot_model_);
   if (filename.empty()) {
     filename = this->bt_action_server_->getDefaultBTFilename();
   }
@@ -315,6 +329,17 @@ bool PoseNavigator<ActionT>::goalReceived(typename ActionT::Goal::ConstSharedPtr
     }
   }
   const std::string bt_xml_filename = selectBtFilename(goal->behavior_tree);
+  if (!std::filesystem::exists(bt_xml_filename)) {
+    // For a bare name, both places were tried: the model's copy, then the
+    // shared one (whose path is the one printed).
+    RCLCPP_ERROR(
+      this->logger_,
+      "[PoseNavigator][%s] %s: no BT '%s' for robot_model '%s': %s does not exist (a bare name "
+      "is looked for under behavior_trees/models/%s/ first). Navigation canceled.",
+      __func__, this->getName().c_str(), goal->behavior_tree.c_str(), robot_model_.c_str(),
+      bt_xml_filename.c_str(), robot_model_.c_str());
+    return false;
+  }
   RCLCPP_INFO(
     this->logger_, "[PoseNavigator][%s] %s: running %s", __func__, this->getName().c_str(),
     bt_xml_filename.c_str());
