@@ -160,10 +160,9 @@ protected:
 
   /**
    * @brief The tree file a goal runs: its behavior_tree resolved (a bare name
-   * against behavior_trees/, empty = default_bt_xml). Used for a new goal
-   * and for a preempt's same-tree comparison alike. From 2026-10-19 to
-   * 2026-10-28 a 3D map swapped in the `<stem>_3d.xml` sibling; the 3D trees
-   * are the only ones since, under the plain names.
+   * against behavior_trees/models/<robot_model>/, then behavior_trees/; empty
+   * = default_bt_xml). Used for a new goal and for a preempt's same-tree
+   * comparison alike.
    */
   std::string selectBtFilename(const std::string & requested) const;
 
@@ -186,6 +185,9 @@ protected:
   // The planner's clear_plan: called on a success or a cancel, so the console
   // stops showing the route of a navigation that no longer exists
   rclcpp::Client<std_srvs::srv::Empty>::SharedPtr clear_plan_client_;
+
+  // The robot_model parameter: which behavior_trees/models/ a bare name tries first
+  std::string robot_model_;
 
   std::string goal_blackboard_id_;
   std::string path_blackboard_id_;

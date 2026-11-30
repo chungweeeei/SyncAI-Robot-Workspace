@@ -1,0 +1,63 @@
+<!--
+  The Lynx M20's move (2026-11-30): the shared ../../move.xml with an
+  auto undock in front. An M20 sitting on its charger ignores cmd_vel, so
+  any navigation that starts there first sends the robot's own undock
+  (/CHARGE command 0) and waits for charge_status to read idle (~12 s on
+  robot01, the robot left standing about 1.5 m out). Off the charger,
+  IsDocked fails and the tree is the shared one.
+
+  A copy, not an include: change ../../move.xml and this one together;
+  everything below UndockIfDocked is that tree. The shared one cannot hold
+  the undock itself: Undock waits for /CHARGE when the tree is loaded, and
+  the G23 has none. An empty behavior_tree resolves here on an M20
+  (pose_navigator.cpp, selectBtFilename). Undock failures are DOCK_FAILED.
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <Sequence name="UndockThenNavigate">
+      <!-- Auto undock: on the charger (charge_status charging / on the
+           contacts), leave it first; the robot ignores cmd_vel while it sits there -->
+      <Fallback name="UndockIfDocked">
+        <Inverter>
+          <IsDocked/>
+        </Inverter>
+        <Sequence name="Undock">
+          <SetBlackboard output_key="nav_status_msg" value="Leaving the charger"/>
+          <Undock server_timeout="2000"/>
+          <WaitForUndocking timeout="30000"/>
+        </Sequence>
+      </Fallback>
+      <Sequence name="NavigateFromFreshGlobalCostmap">
+        <ForceSuccess>
+          <ClearEntireCostmap name="ClearDynamicOverlay-NewGoal" service_name="planner_server/Octo3D/clear_overlay" server_timeout="1000"/>
+        </ForceSuccess>
+        <PipelineSequence name="NavigateWithReplanning">
+          <RateController hz="1.0">
+            <RecoveryNode number_of_retries="1" name="ComputePathToPose">
+              <Fallback name="FallbackComputePathToPose">
+                <ReactiveSequence name="CheckIfNewPathNeeded">
+                  <Inverter>
+                    <GlobalUpdatedGoal/>
+                  </Inverter>
+                  <!-- Judged by Octo3D on its dynamic overlay (the planner server
+                       asks the planner that made the last plan); see the header. -->
+                  <IsPathValid path="{path}" server_timeout="100" blocked_time="10.0"/>
+                </ReactiveSequence>
+                <ComputePathToPose goal="{goal}" path="{path}" planner_id="Octo3D"/>
+              </Fallback>
+              <ForceSuccess>
+                <ClearEntireCostmap name="ClearDynamicOverlay-Context" service_name="planner_server/Octo3D/clear_overlay"/>
+              </ForceSuccess>
+            </RecoveryNode>
+          </RateController>
+          <RecoveryNode number_of_retries="4" retry_refill_time="60.0" name="FollowPath">
+            <FollowPath path="{path}" controller_id="FollowPath"/>
+            <ForceSuccess>
+              <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+            </ForceSuccess>
+          </RecoveryNode>
+        </PipelineSequence>
+      </Sequence>
+    </Sequence>
+  </BehaviorTree>
+</root>

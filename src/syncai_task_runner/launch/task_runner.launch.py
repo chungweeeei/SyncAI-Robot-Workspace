@@ -185,6 +185,9 @@ def launch_setup(context, *args, **kwargs):
                 # in this list take precedence over the params file.
                 "base_frame": f"{robot_id}/base_link",
                 "body_frame": f"{robot_id}/pointlio_body",
+                # Picks behavior_trees/models/<robot_model>/ for a bare
+                # tree name (charge.xml is one per model).
+                "robot_model": robot_model,
             },
         ],
     )

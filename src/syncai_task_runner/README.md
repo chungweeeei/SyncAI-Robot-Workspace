@@ -44,7 +44,7 @@ The package is split into a **host node** and **navigators**:
 | `PoseNavigator<ActionT>` (`navigators/pose_navigator.{hpp,cpp}`) | The concrete navigator: loads `move.xml` (or `patrol.xml`), computes feedback, fills the result. One template, four explicit instantiations — `NavigateToPoseNavigator` (`nav2_msgs`), `NavigateToGoalNavigator` (`syncai_common`) and, since 2026-11, the patrol route's `NavigateThroughPosesNavigator` (`nav2_msgs`) and `NavigateThroughGoalsNavigator` (`syncai_common`). The places they differ (action name, whether the result has `error_code`, which one owns the rviz `goal_pose` subscriber, one `pose` or a list of `poses`, the default tree) sit in a `PoseNavigatorTraits<ActionT>` specialisation behind `if constexpr`. The actions share field names on purpose; that is what lets one body compile for all four. |
 | `behavior_trees/move.xml` | The default tree: `Octo3D` + `FollowPath` (MPPI) — see "Which tree a goal runs" |
 | `behavior_trees/patrol.xml` | `navigate_through_poses`' default tree (2026-11): `move.xml` planning through the waypoints still ahead — see "The patrol route" |
-| `behavior_trees/charge.xml` | The charge tree (2026-11): staging in front of the charger's tag, then the last metre on the tag itself ("Charging") |
+| `behavior_trees/models/g23/charge.xml` | The G23's charge tree (2026-11): staging in front of the charger's tag, then the last metre on the tag itself ("Charging") |
 
 `Navigator` is templated on the action type because each navigator binds a
 different one. With two of them the `NavigatorMutex` is load-bearing: the two
@@ -211,9 +211,18 @@ it, by flipping two flags in `PoseNavigatorTraits`.
 
 ### Which tree a goal runs
 
-The goal's `behavior_tree`, resolved: a bare name against `behavior_trees/`,
-an absolute path as is, empty = `default_bt_xml`, i.e. `move.xml`. Each goal
-logs the file it runs. A preempt is compared against the running tree after
+The goal's `behavior_tree`, resolved: a bare name against
+`behavior_trees/models/<robot_model>/` first, then `behavior_trees/`; an
+absolute path as is; empty = `default_bt_xml`, i.e. `move.xml` — itself
+looked up per model when it is this package's file (the M20 has its own
+`move.xml` / `patrol.xml`, "Leaving the dock"). `robot_model`
+is a read-only parameter the launch sets from the INI's `[system]
+robot_model` (default `g23`). A tree that drives one robot's gait exists only
+under `models/` — `charge.xml` is `models/g23/charge.xml` and
+`models/m20/charge.xml` — so a model without
+its own copy gets a rejected goal (ABORTED, `error_code` NONE, logged with the
+path it looked for), never another robot's tree; `move.xml` and `patrol.xml`
+name no gait and are shared. Each goal logs the file it runs. A preempt is compared against the running tree after
 the same resolution, so a preempt naming a different `behavior_tree` is
 refused.
 
@@ -504,8 +513,9 @@ After `params/task_runner_params.yaml` the launch loads
 `[system] robot_model` names (absent = `g23`, whose file holds no key because
 this package's file is the G23's): `lidar_height`, which another kind of robot
 must set. A model with no file fails the launch (`config/models/README.md`);
-`model_params_file:=` points at another file. The trees are not per model:
-`charge.xml`'s motion keys are the G23 gait controller's.
+`model_params_file:=` points at another file. The trees are per model only
+where they must be (see "Which tree a goal runs"): `charge.xml`, one per
+model ("Charging on an M20").
 
 Both byobu sessions start it after `sleep 10` — the longest delay in the stack,
 because the BT is constructed at startup and **every action and service it
@@ -543,7 +553,8 @@ restore runs, so a cancelled gait switch leaves MPC on.
 
 ## Charging
 
-`behavior_trees/charge.xml` (2026-11), by `behavior_tree: charge.xml`. The
+`behavior_trees/models/g23/charge.xml` (2026-11), by `behavior_tree: charge.xml`
+on a G23. The
 goal's `pose` is the **charger's tag** in the map, its yaw pointing out of
 its face (what the console's Charger waypoint stores) — not where the robot
 ends. `dock.xml` (gone 2026-11-12) with that pose would have ended wherever the map
@@ -599,6 +610,58 @@ ros2 action send_goal /<robot_id>/navigate_to_goal syncai_common/action/Navigate
 `always_reload_bt_xml: false` compares the file name string, so send it the
 same way every time; alternating move and charge goals reconstructs the tree on
 each switch (milliseconds, every server already up).
+
+
+## Charging on an M20
+
+`behavior_trees/models/m20/charge.xml` (2026-11-30), by the same
+`behavior_tree: charge.xml`. The Lynx M20 docks itself: from about 1 m in
+front of its dock, facing it, the vendor's own `/CHARGE` service
+(`drdds/srv/StdSrvInt32`, `command: 1`) makes it find the dock's two
+reflector posts and walk onto the contacts, where it sits down. The goal's
+`pose` is the dock (the middle of its front face, yaw out of it), so the
+backend sends one kind of pose to either robot.
+
+`ChargeWithRetry`, twice: plan + staging leg to 2.0 m in front of the dock,
+facing it (`ComputeStagingPose facing_landmark`) → `Wait 2000` (standing
+still) → `StartCharge` (`/CHARGE`) → `WaitForDocking` (`charge_status`:
+SUCCESS at charging, FAILURE at error, at "on the dock, not charging", or
+back to idle after entering, all during the run; 90 s); then
+`WaitForCharging` (`battery_state`, 2 s of charging within 15 s).
+
+On robot01 (by hand, 2026-11-30) a docking went entering → charging in about
+30 s; from a poor position, entering → error → idle within 2 s with the
+robot still standing. Hence the retry walks back to the staging pose (a fresh
+plan) before the second `/CHARGE` rather than resending it in place. It does
+not check that the robot is still standing: no motion state is published, so
+a docking that fails with the robot already on the dock is walked off it.
+`WaitForCharging` is outside the retry. No back-off and no motion key: how
+the M20 leaves its dock is not known yet. A failure is `DOCK_FAILED`
+(`StartCharge`: `/CHARGE` did not take the command; `WaitForDocking`: the
+robot's own report, with the values seen, or none within the timeout).
+driver_manager's `start_charge` (UDP `2/24`), which the first version called,
+went: the robot never answered it.
+
+A CHARGE sent to a robot already on its dock (`IsDocked`: `charge_status` 2
+or 5) skips the walk and the docking and only checks the battery.
+
+### Leaving the dock
+
+`/CHARGE` with `command: 0` is the M20's own undock: it stands up and walks
+about 1.5 m out (robot01, 2026-11-30: `charge_status` 2 → 3 → 0 in ~12 s).
+`models/m20/undock.xml` sends it (`Undock`) and waits for idle
+(`WaitForUndocking`, 30 s); off the dock it succeeds at once. The goal's
+pose is not used.
+
+A seated M20 ignores `cmd_vel`, so **every M20 navigation undocks first**:
+`models/m20/move.xml` and `models/m20/patrol.xml` are the shared trees with
+that block (`UndockIfDocked`) in front, and a goal with an empty
+`behavior_tree` resolves to them too — `selectBtFilename()` runs the default
+tree's name through the model lookup when the default is this package's own
+file. They are copies: change them with `../../move.xml` / `../../patrol.xml`.
+The shared trees cannot hold the block, since `Undock` waits for `/CHARGE` at
+tree load and the G23 has none. An undock failure is `DOCK_FAILED`
+(`Undock` / `WaitForUndocking`), also for a MOVE.
 
 ## Gotchas
 
