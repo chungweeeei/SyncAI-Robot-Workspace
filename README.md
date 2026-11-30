@@ -96,7 +96,7 @@ over DDS; the infra it needs (postgres, temporal) stays in this repo's
 
 ### Third-party (`src/third-party/`)
 
-All six are checked out by vcstool from `third-party.repos` (they were git
+Six are checked out by vcstool from `third-party.repos` (they were git
 submodules until `fca520b`); nothing is vendored there any more.
 
 | Package | Notes |
@@ -106,6 +106,7 @@ submodules until `fca520b`); nothing is vendored there any more.
 | `livox_ros_driver2`, `Livox-SDK2` | MID360 / MID360s driver. `colcon.meta` passes the cmake flags the driver needs; see "Build" |
 | `small_gicp` | Pinned to `v1.0.1`, unmodified; the registration backend of `syncai_localizer` and of `syncai_mapping`'s loop closure |
 | `vizionsdk-ros2` | TechNexion camera wrapper; needs the VizionSDK `.deb` the `Dockerfile` installs |
+| `sdk_deploy` | DEEP Robotics' SDK repo, in `third-party-sparse.repos`, not `third-party.repos`: `scripts/sparse_import.sh` clones only `src/drdds` (the M20's message types, built) and `src/M20_sdk_deploy` (checked out, `COLCON_IGNORE`), since vcstool clones whole |
 
 The FAST-LIO2 fork that used to be imported at `src/third-party/FASTLIO2_ROS2`
 is gone: its packages were ported in-tree as `syncai_pointlio`,
@@ -128,12 +129,13 @@ and regenerate the livox `package.xml` after every import — see "Build").
 ```
 .
 ├── src/                          # colcon packages (see table above)
-│   └── third-party/              # six upstream repos, checked out by vcstool
+│   └── third-party/              # seven upstream repos: six by vcstool, sdk_deploy by scripts/sparse_import.sh
 ├── config/
 │   ├── system.ini                # tracked but EMPTY; the instance INI is bind-mounted over it
-│   ├── instances/robot.ini       # the robot's identity: [system] robot_id, [map], [initial_pose], [sensor.lidar]
+│   ├── instances/robot.ini       # the robot's identity: [system] robot_id + robot_model, [map], [initial_pose], [sensor.lidar]
+│   ├── models/                   # robot models: the cross-package checks of their params files, and per-model DDS files; see its README
 │   ├── sessions/                 # byobu session specs: start_nav.yaml (AUTO), start_mapping.yaml (MANUAL), calib_lidar_camera.yaml (CALIBRATION)
-│   └── cyclonedds.xml            # CycloneDDS: loopback-only unicast, Domain Id 1
+│   └── cyclonedds.xml            # CycloneDDS: loopback-only unicast, Domain Id 1 (SYNCAI_DDS_CONFIG / SYNCAI_RMW in .env name another)
 ├── scripts/
 │   ├── attach.sh                 # host-side: attach to whichever byobu session is live in the container
 │   ├── build.sh                  # in-image: colcon build of every ROS package; entrypoint of docker-compose.build.yml
@@ -151,6 +153,7 @@ and regenerate the livox `package.xml` after every import — see "Build").
 ├── colcon.meta                   # per-package cmake args (livox_ros_driver2)
 ├── ruff.toml                     # Python lint config (syncai_sys_manager, scripts/)
 ├── third-party.repos             # vcstool: src/third-party/ — upstream, pinned
+├── third-party-sparse.repos      # src/third-party/ repos cloned in part, by scripts/sparse_import.sh
 ├── dependencies.repos            # vcstool: our own packages in their own repos (src/syncai_common, _mapping, _driver_manager, _robot_state, _lio_bridge, _camera_feeder)
 ├── .devcontainer/                # VS Code "Reopen in Container"
 └── .env                          # compose env + secrets (gitignored — never commit)
@@ -163,10 +166,11 @@ and regenerate the livox `package.xml` after every import — see "Build").
 ```bash
 sudo apt update && sudo apt install python3-vcstool -y
 vcs import --recursive < third-party.repos     # src/third-party/ — upstream code, pinned
+scripts/sparse_import.sh                       # src/third-party/sdk_deploy — only drdds + M20_sdk_deploy (vcstool clones whole)
 vcs import < dependencies.repos    # src/syncai_{common,mapping,driver_manager,robot_state,lio_bridge,camera_feeder} — our own, in their own repos
 ```
 
-Both are required before the first `colcon build`. The six `src/syncai_*`
+All three are required before the first `colcon build`. The six `src/syncai_*`
 directories `dependencies.repos` imports are gitignored: edit them in their own
 checkouts, because the next `--force` import overwrites whatever is in them.
 
@@ -245,6 +249,13 @@ mounts the same file, `ROBOT_INSTANCE` defaulting to `robot`). That INI also nam
 the map to localize against (`[map] name`), the initial pose, and the lidar's IP
 and model (`[sensor.lidar] type: mid360 | mid360s` — a wrong model yields no
 point cloud and no error).
+
+`[system] robot_model` says what kind of robot it is (`g23`; absent = `g23`).
+Each launch loads its package's `params/models/<robot_model>.yaml` after its factory
+params — the model's footprint, speed limits, lidar height — and refuses to
+start when the model has no such file, rather than come up on another robot's
+body. `config/models/README.md` has the layering and what a new model needs;
+`m20` (DEEP Robotics' Lynx M20) is listed there and not runnable yet.
 
 **First deployment, no map yet:** leave `name:` empty and keep the `pcd:` line
 as it is:
@@ -506,10 +517,16 @@ against a generated 3D fixture map (`.github/scripts/smoke_test.sh`).
   plain nodes and come up active immediately, so ordering lives in the session
   specs' `sleep` fields.
 - **`use_sim_time`** is set *only* in the params YAML files, never in launch.
-- **DDS is loopback-only.** `config/cyclonedds.xml` disables multicast, binds
-  `lo`, and pins `<Domain Id="1">`. Host networking is used for the lidar's UDP
-  on the physical NIC and so the containers share the host's loopback, **not**
-  for LAN discovery. Compose sets `ROS_DOMAIN_ID: "1"` as a literal; the Jetson
-  host shell exports `ROS_DOMAIN_ID=69`, so a `ros2` CLI or rviz2 run on the
-  host will not see the containers until that export is changed.
+- **DDS is loopback-only** by default. `config/cyclonedds.xml` disables
+  multicast, binds `lo`, and pins `<Domain Id="1">`. Host networking is used for
+  the lidar's UDP on the physical NIC and so the containers share the host's
+  loopback, **not** for LAN discovery. Compose takes the domain from
+  `SYNCAI_ROS_DOMAIN_ID` (default 1), not `ROS_DOMAIN_ID`: the Jetson host shell
+  exports `ROS_DOMAIN_ID=69`, so a `ros2` CLI or rviz2 run on the host will not
+  see the containers until that export is changed.
+- **The M20 runs Fast DDS on domain 0** (`.env`: `SYNCAI_RMW=rmw_fastrtps_cpp`,
+  `SYNCAI_DDS_CONFIG=models/m20/fastdds.xml`, `SYNCAI_ROS_DOMAIN_ID=0`), the
+  vendor's domain, where its lidar and IMU come from the robot's other
+  computers; the profile keeps DDS on `lo` and the internal LAN (10.21.31.120),
+  off Wi-Fi. `config/models/README.md`, "DDS".
 - **Secrets** — `.env` holds local secrets and is gitignored. Do not commit it.

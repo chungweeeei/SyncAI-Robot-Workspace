@@ -393,7 +393,7 @@ absolute XML path, or change the `default_bt_xml` parameter.
 
 Plus the `BtActionServer` parameters, declared by that class and documented in
 `syncai_behavior_tree`'s README: `bt_loop_duration` (50 ms here),
-`default_server_timeout` (100 ms; 20 until 2026-11), `wait_for_service_timeout` (1000 ms),
+`default_server_timeout` (100 ms; 20 until 2026-11), `wait_for_service_timeout` (20000 ms since 2026-11-25; 1000 before, which a planner slower to start than the nav spec's 10 s gap turned into a FATAL exit),
 `always_reload_bt_xml` (false).
 
 ## The patrol route (`navigate_through_goals` / `navigate_through_poses`, 2026-11)
@@ -498,6 +498,14 @@ ros2 launch syncai_task_runner task_runner.launch.py
 ros2 launch syncai_task_runner task_runner.launch.py \
     system_config:=/path/to/other.ini
 ```
+
+After `params/task_runner_params.yaml` the launch loads
+`params/models/<robot_model>.yaml`, for the model the INI's
+`[system] robot_model` names (absent = `g23`, whose file holds no key because
+this package's file is the G23's): `lidar_height`, which another kind of robot
+must set. A model with no file fails the launch (`config/models/README.md`);
+`model_params_file:=` points at another file. The trees are not per model:
+`charge.xml`'s motion keys are the G23 gait controller's.
 
 Both byobu sessions start it after `sleep 10` — the longest delay in the stack,
 because the BT is constructed at startup and **every action and service it

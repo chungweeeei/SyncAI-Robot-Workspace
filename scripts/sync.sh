@@ -126,6 +126,11 @@ if [ -f "$livox/package_ROS2.xml" ] && ! cmp -s "$livox/package_ROS2.xml" "$livo
     cp -f "$livox/package_ROS2.xml" "$livox/package.xml"
 fi
 
+# third-party-sparse.repos: the repos of which only some directories are
+# wanted, cloned in part and moved to their pins by their own script (vcstool
+# cannot), which also writes their COLCON_IGNOREs.
+scripts/sparse_import.sh || failed+=(third-party-sparse.repos)
+
 # Where every checkout ended up -- the record `vcs export --exact` gives CI.
 # A detached third-party checkout reads as the tag it is on, or its SHA.
 echo
@@ -135,7 +140,7 @@ while read -r path _ _; do
         || git -C "$path" rev-parse --short HEAD)
     printf '%-48s %-14s %s\n' "$path" "$ref" \
         "$(git -C "$path" log -1 --format='%h %s' 2>/dev/null | cut -c1-60)"
-done < <(entries dependencies.repos; entries third-party.repos)
+done < <(entries dependencies.repos; entries third-party.repos; entries third-party-sparse.repos)
 
 if [ ${#failed[@]} -ne 0 ]; then
     echo "failed: ${failed[*]}"

@@ -5,8 +5,10 @@
   <version>0.0.0</version>
   <description>
     Point-LIO front end (point-by-point lidar-inertial odometry, output model)
-    for the Livox MID360: the only source of pointlio/lio_odom, pointlio/body_cloud
-    and the pointlio_odom -&gt; pointlio_body TF the rest of the stack consumes.
+    for the G23's Livox MID360 (CustomMsg) and the Lynx M20's vendor lidars
+    (PointCloud2 with per-point time): the only source of pointlio/lio_odom,
+    pointlio/body_cloud and the pointlio_odom -&gt; pointlio_body TF the rest of
+    the stack consumes.
     Ported from SyncAI-Fast-LIO2's `pointlio` package (itself refactored from
     HKU MaRS Point-LIO in the liangheming/FASTLIO2_ROS2 style) in 2026-09.
   </description>

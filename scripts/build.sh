@@ -115,6 +115,7 @@ for entry in third-party/behaviortree_cpp_v3:third-party.repos \
              third-party/small_gicp:third-party.repos \
              third-party/vizionsdk-ros2:third-party.repos \
              third-party/direct_visual_lidar_calibration:third-party.repos \
+             third-party/sdk_deploy:third-party-sparse.repos \
              syncai_common:dependencies.repos \
              syncai_mapping:dependencies.repos \
              syncai_driver_manager:dependencies.repos \
@@ -130,11 +131,19 @@ for entry in third-party/behaviortree_cpp_v3:third-party.repos \
     fi
 done
 if [ -n "${missing}" ]; then
-    # Deduplicate: five empty third-party dirs are still one missing import, and
+    # Deduplicate: seven empty third-party dirs are still one missing import, and
     # so are seven empty first-party ones.
     lists="$(printf '%s\n' ${missing} | sort -u | tr '\n' ' ')"
+    # third-party-sparse.repos is not vcstool's: it is cloned in part, by
+    # scripts/sparse_import.sh.
     die "empty vcs checkout(s) — on the HOST run, from the workspace root:" \
-        "$(for l in ${lists}; do printf '\n  vcs import --recursive < %s' "$l"; done)"
+        "$(for l in ${lists}; do
+               if [ "$l" = third-party-sparse.repos ]; then
+                   printf '\n  scripts/sparse_import.sh'
+               else
+                   printf '\n  vcs import --recursive < %s' "$l"
+               fi
+           done)"
 fi
 
 # direct_visual_lidar_calibration keeps Sophus, nlohmann-json and nanoflann as
@@ -157,6 +166,14 @@ if [ ! -f "${livox}/package.xml" ]; then
     echo "  restoring ${livox}/package.xml from package_ROS2.xml"
     cp -f "${livox}/package_ROS2.xml" "${livox}/package.xml"
 fi
+
+# third-party-sparse.repos' checkouts (DEEP Robotics' sdk_deploy) build only
+# the packages their `build:` lists; every other package directory in them
+# gets a COLCON_IGNORE, which is what keeps M20_sdk_deploy unbuilt and a
+# checkout someone made whole by hand from building the vendor's other robots.
+# --markers-only: no network, no checkout moved -- that is sync.sh's job.
+scripts/sparse_import.sh --markers-only \
+    || die "scripts/sparse_import.sh --markers-only failed"
 
 # --- 2. ROS environment ------------------------------------------------------
 # Underlay only. Sourcing install/setup.bash before building would overlay
@@ -225,7 +242,8 @@ if [ "$BUILD_COLCON" = "1" ]; then
     # flag to skip it). That copy exists so a downstream Rust package can depend
     # on the crate: colcon-ros-cargo turns every marker on AMENT_PREFIX_PATH into
     # a `[patch.crates-io]` entry pointing at that directory. These four are
-    # binary-only nodes nothing depends on, and at runtime they need lib/,
+    # binary-only nodes nothing depends on (and syncai_m20_joint_state, in
+    # this tree, the same), and at runtime they need lib/,
     # launch/ and params/ only -- so the copy is dead weight, and source we
     # would rather not ship in an install/ that goes to the customer IPC.
     #
@@ -243,7 +261,7 @@ if [ "$BUILD_COLCON" = "1" ]; then
     # removes it.
     step "pruning installed Rust source of the rclrs nodes"
     for pkg in syncai_driver_manager syncai_robot_state syncai_lio_bridge \
-               syncai_camera_feeder; do
+               syncai_camera_feeder syncai_m20_joint_state; do
         prefix="install/${pkg}"
         [ -d "${prefix}" ] || continue
         rm -rf "${prefix}/share/${pkg}/rust" \

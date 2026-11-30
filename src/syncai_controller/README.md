@@ -326,6 +326,14 @@ is walked as the stair is, blind on the stair carrot (accepted 2026-10-22; a
 descent turns round and backs it). Keep `stair_standoff` + `stair_enter_dist`
 under `stair_exit_ahead_dist`, or the robot would leave stair mode where it
 stopped.
+
+**`stair_standoff_down`** (2026-11-25; −1 = `stair_standoff` for both, the
+factory value) replaces `stair_standoff` for a stair that goes *down* from the
+robot (`StairMode::slopeAhead()` < 0 over the entry window, read before either
+window could hold the drop). A drop is the worse place to overrun the hold's
+brake. The M20 sets it to 1.5 m (1.0 up), after its first stair runs on
+robot01; the same rule with `stair_enter_dist` and `stair_exit_ahead_dist`
+applies.
 The detection, the policy switch and the latched report are
 one state machine, **`syncai_util::StairMode`** (`stair_mode.hpp`; lifted out
 of RPP 3D on 2026-10-20 when MPPI needed the same behaviour, so there is one
@@ -897,8 +905,8 @@ parameter now applies live** (`approach_velocity_scaling_dist`,
 `use_collision_detection` and `use_interpolation` were read once), and so do
 **StairMode's window and settle time on both controllers**
 (`StairMode::setParameter()`: `stair_min_rise`, `stair_enter_dist`,
-`stair_standoff`, `stair_exit_behind_dist`, `stair_exit_ahead_dist`,
-`stair_policy_settle_time`) — the console's `stair_standoff` was stored and
+`stair_standoff`, `stair_standoff_down`, `stair_exit_behind_dist`,
+`stair_exit_ahead_dist`, `stair_policy_settle_time`) — the console's `stair_standoff` was stored and
 unused on both until 2026-11. `use_stair_mode` and the two policy ids are
 refused: flipped mid-goal they could leave the robot in the stair policy.
 **`controller_frequency` is refused at runtime** (2026-11): every controller
@@ -909,10 +917,28 @@ was no longer true. Change both in the params file and restart. A preempt that
 **switches controllers** resets the newcomer; one that
 keeps the controller still does not.
 
+### The robot model's file
+
+Between the factory file and the runtime overlay below, the launch loads
+**`params/models/<robot_model>.yaml`** (tracked, in this package), for the
+model the INI's `[system] robot_model` names (absent = `g23`): the footprint,
+the terrain layer's body values, the speed limits, the gait floors and the
+stair block of that kind of robot, under the same `/**/controller_server:` and
+`/**/local_costmap:` keys. The factory file in this package is still the
+G23's, so `params/models/g23.yaml` holds no key — and every
+key another model's file leaves out is the G23's. `config/models/model_keys.yaml`
+lists the ones a model must set and `config/models/test_model_overlays.py`
+checks them; `test_approach_law` still reads the factory file alone, so a
+model's own `Charging` bands are not held against its goal checkers by any
+test. A model with no file (or one that does not parse) **fails the launch**:
+unlike the runtime overlay there is no falling back, because the fallback is
+another robot's body. `model_params_file:=` points at another file.
+`config/models/README.md` has the rest.
+
 ### The runtime overlay (console settings)
 
-The launch loads two files: the factory `params/controller_server_params.yaml`
-(this package, tracked, never written at runtime) and then, when it exists,
+The launch loads the factory `params/controller_server_params.yaml`
+(this package, tracked, never written at runtime), the model's file above, and then, when it exists,
 **`config/params/<robot_id>/controller_server.yaml`** beside the system INI
 (gitignored). The overlay is written by `syncai_backend`'s controller settings
 page and holds only the keys the operator changed, under the same

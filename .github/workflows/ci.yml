@@ -197,6 +197,8 @@ jobs:
       # is imported --recursive because direct_visual_lidar_calibration keeps
       # Sophus / nlohmann-json / nanoflann as git submodules; without it those
       # directories are empty and its configure fails on missing headers.
+      # third-party-sparse.repos is not vcstool's (it clones whole): its
+      # script makes the partial, sparse clones and their COLCON_IGNOREs.
       - name: Import vcs checkouts
         run: |
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
@@ -204,6 +206,7 @@ jobs:
               set -e
               vcs import --recursive --input third-party.repos
               vcs import --input dependencies.repos
+              scripts/sparse_import.sh
               vcs export --exact src'
 
       # The key is unique per commit (cache keys are immutable), so it never
@@ -277,10 +280,13 @@ jobs:
               gh cache delete --repo "$GITHUB_REPOSITORY" "$key" || true
             done
 
-      # The Python suite is these two files; the C++ packages' gtests are not run
-      # here and their ament linter templates are not enforced (see CLAUDE.md,
-      # "Tests"). The calibration tests need only numpy and OpenCV, which the
-      # image carries for the calibration tools themselves.
+      # The Python suite is these three files; the C++ packages' gtests are not
+      # run here and their ament linter templates are not enforced (see
+      # CLAUDE.md, "Tests"). The calibration tests need only numpy and OpenCV,
+      # which the image carries for the calibration tools themselves; the model
+      # test reads each package's params/models/ against its factory params file
+      # with PyYAML
+      # (what a model's file must hold -- the launches only check it exists).
       - name: pytest
         run: |
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/home/syncrobotic \
@@ -291,7 +297,8 @@ jobs:
               source /opt/ros2_rust_underlay/install/setup.bash
               source install/setup.bash
               python3 -m pytest -v src/syncai_sys_manager/test/test_wifi_manager.py \
-                scripts/calibration/test_calib_common.py'
+                scripts/calibration/test_calib_common.py \
+                config/models/test_model_overlays.py'
 
       # --- smoke: does every node come up? ----------------------------------
       # In this job rather than its own, because it needs the install/ the step
@@ -314,6 +321,7 @@ jobs:
           cat > "$RUNNER_TEMP/system.ini" <<'INI'
           [system]
           robot_id: ci_smoke
+          robot_model: g23
 
           [map]
           name: ci_smoke

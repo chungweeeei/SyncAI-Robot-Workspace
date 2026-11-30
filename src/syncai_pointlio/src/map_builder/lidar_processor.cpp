@@ -27,12 +27,11 @@ constexpr int kMinParallelChunk = 64;
 constexpr double kMaxNeighbourSqDist = 5.0;
 }  // namespace
 
-LidarProcessor::LidarProcessor(Config & config, std::shared_ptr<PointEKF> kf)
-: m_config(config), m_kf(kf)
+LidarProcessor::LidarProcessor(const Config & config, std::shared_ptr<PointEKF> kf)
+: m_config(config),
+  m_kf(kf),
+  m_map(config.map_grid_resolution, config.map_resolution, config.map_capacity, config.map_nearby)
 {
-  m_map = std::make_shared<IVoxMap>(
-    m_config.map_grid_resolution, m_config.map_resolution, m_config.map_capacity,
-    m_config.map_nearby);
   m_cloud_down_lidar.reset(new CloudType);
   m_cloud_down_world.reset(new CloudType(10000, 1));
   m_norm_vec.reset(new CloudType(10000, 1));
@@ -53,24 +52,18 @@ void LidarProcessor::incrCloudMap()
 
   // m_cloud_down_world was already transformed inside processGroup / updateChunk with the state
   // at each point group's own time (equivalent to point-by-point undistortion), so it is used
-  // as is here and not recomputed.
-  //
-  // The map keeps the first point in each map_resolution voxel and refuses the rest
-  // (IVoxMap), upstream Point-LIO's first-wins. The port had FAST-LIO2's rule instead -- keep
-  // the point nearest each voxel's centre -- whose kept point is the minimum over every scan
-  // ever inserted and walks off the surface over a night of laps. First-wins cannot drift that
-  // way; its own cost is that whatever the first observation got wrong, a person standing there
-  // included, stays until the map is reset.
+  // as is here and not recomputed. The map keeps the first point in each map_resolution voxel
+  // and refuses the rest (ivox_map.h has the rule and the two it replaced).
   const int size = static_cast<int>(m_cloud_down_lidar->size());
   const PointVec scan_world(
     m_cloud_down_world->points.begin(), m_cloud_down_world->points.begin() + size);
-  m_map->addPoints(scan_world);
+  m_map.addPoints(scan_world);
 }
 
 void LidarProcessor::initCloudMap(PointVec & point_vec)
 {
   // The whole first scan, through the same one-point-per-voxel rule as every later one.
-  m_map->addPoints(point_vec);
+  m_map.addPoints(point_vec);
 }
 
 void LidarProcessor::preprocess(SyncPackage & package, Vec<PointGroup> & groups)
@@ -150,7 +143,7 @@ void LidarProcessor::updateChunk(int begin, int end)
     std::vector<float> point_sq_dist;
     auto & points_near = m_nearest_points[i];
     // Fewer than near_search_num neighbours within the bound means the point is not matched.
-    m_map->nearestSearch(
+    m_map.nearestSearch(
       point_world, m_config.near_search_num, std::sqrt(kMaxNeighbourSqDist), points_near,
       point_sq_dist);
     if (
@@ -217,14 +210,4 @@ void LidarProcessor::updateChunk(int begin, int end)
     m_cloud_down_world->points[i].y = point_world_vec(1);
     m_cloud_down_world->points[i].z = point_world_vec(2);
   }
-}
-
-CloudType::Ptr LidarProcessor::transformCloud(CloudType::Ptr inp, const M3D & r, const V3D & t)
-{
-  Eigen::Matrix4f transform = Eigen::Matrix4f::Identity();
-  transform.block<3, 3>(0, 0) = r.cast<float>();
-  transform.block<3, 1>(0, 3) = t.cast<float>();
-  CloudType::Ptr ret(new CloudType);
-  pcl::transformPointCloud(*inp, *ret, transform);
-  return ret;
 }

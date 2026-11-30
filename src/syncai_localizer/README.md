@@ -353,6 +353,25 @@ pgo_node's arrangement, for the same client.
 This is the bandage, not the fix: a front end that cannot keep up with the
 lidar (136 ms a scan against a 100 ms period on robot01) will diverge again.
 
+### Two speed tests on Point-LIO
+
+Two thresholds read Point-LIO's speed, on purpose different:
+
+- `reset_odom.max_lio_speed` (3 m/s) is measured between *accepted* rounds
+  and decides whether a registration is **trusted**, i.e. may seed a later
+  `reset_odometry`. A seed only has to land the rough stage inside its reach;
+  the timer then registers and confirms it. A stale seed from before a long
+  hold is worse than a recent one slightly off.
+- `health.max_lio_speed` (1.5 m/s) is measured between *every* pair, because
+  once rounds stop converging the first test never runs again. It makes the
+  health state `LOST`, and the last pose file is held for
+  `last_pose.after_lost_sec` after it: a diverging Point-LIO swinging at under
+  1 m/s passes the first test, and a pose written then is booted from.
+
+So the last pose file passes both, and `reset_odometry`'s seed only the first.
+Applying the 300 s hold to the seed would leave it at the pre-divergence pose
+for five minutes of driving.
+
 ### The motion gate
 
 `update_hz` (5) is a ceiling, not a schedule. Parked for 60 s on robot01
@@ -544,12 +563,41 @@ correction thresholds if that slower creep is what should show.
 TF presence. Acting on the state (cancel navigation, call `reset_odometry`) is
 a separate decision, after the thresholds have been read against real runs.
 
+## Code layout
+
+| File | What it is |
+|---|---|
+| `src/localizer_node.cpp` | The ROS shell: subscriptions, services, the timer (`timerCB` → `snapshotRound` → `decideRegistration` → `runRound` → `commitRound`), the TF |
+| `localizers/icp_localizer.*` | The rough + refine GICP stages (`StageConfig`, `configureStage`) and the map targets |
+| `localizers/global_localizer.*` | `auto_localize`'s hint-free search |
+| `localizers/estimate_state.*` | The pending guess, `relocalize_check`'s answer, the map and the epoch `localization_status` carries |
+| `localizers/round_gates.h` | `RoundKind` / `RoundOutcome`, the motion gate, the jump gate, the lost back-off, the guess timeout |
+| `localizers/health_judge.*` | The health log's state and its hysteresis |
+| `localizers/localizability.*` | Which directions a round may correct |
+| `localizers/last_pose_store.*` | The last pose file |
+| `localizers/pose3.h`, `guarded.h`, `str_format.h` | A rigid transform; a value and its mutex; printf into a string |
+
+Everything under `localizers/` but `icp_localizer` and `global_localizer` is the
+static library `syncai_localizer_core`, has no ROS in it, and has a gtest
+(`test/test_<name>.cpp`): `colcon test --packages-select syncai_localizer`.
+A rule the timer applies belongs there, with a case for the incident it was
+written for; the node measures, calls and logs.
+
 ## Parameters
 
 `params/localizer_params.yaml`, keyed `/**/localizer_node:` so it applies at
 any namespace. Every key is a `declare_parameter` whose default repeats the
 struct default, so a missing key degrades to the code default instead of
 throwing. The launch layers the instance values on top.
+
+Between the two it loads `params/models/<robot_model>.yaml`, for the
+model the INI's `[system] robot_model` names (absent = `g23`, whose file holds
+no key because this package's file is the G23's). `lidar_height` is the key
+another kind of robot must set, to the value its planner, controller and
+task_runner files carry (`config/models/model_keys.yaml`). A model with no
+file fails the launch (`config/models/README.md`); `model_params_file:=`
+points at another file. A new model's file is read from the installed share,
+so it needs a build of this package first.
 
 | Parameter | Default (YAML) | Launch value | Notes |
 |---|---|---|---|

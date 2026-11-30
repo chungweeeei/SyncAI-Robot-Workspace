@@ -1,21 +1,18 @@
 #include "syncai_pointlio/map_builder/imu_initializer.h"
 
-IMUInitializer::IMUInitializer(Config & config, std::shared_ptr<PointEKF> kf)
+IMUInitializer::IMUInitializer(const Config & config, std::shared_ptr<PointEKF> kf)
 : m_config(config), m_kf(kf)
 {
-  m_imu_cache.clear();
 }
 
 bool IMUInitializer::initialize(SyncPackage & package)
 {
-  // Append the IMU data collected in the package to the cache
   m_imu_cache.insert(m_imu_cache.end(), package.imus.begin(), package.imus.end());
 
   // Whatever rate the IMU runs at, at least N samples are averaged: if the rate is low, enough
   // data is still needed for the average to be meaningful
   if (m_imu_cache.size() < static_cast<size_t>(m_config.imu_init_num)) return false;
 
-  // Average the acceleration and angular rate
   V3D acc_mean = V3D::Zero();
   V3D gyro_mean = V3D::Zero();
   for (const auto & imu : m_imu_cache) {
@@ -26,7 +23,7 @@ bool IMUInitializer::initialize(SyncPackage & package)
   gyro_mean /= static_cast<double>(m_imu_cache.size());
 
   // Set the extrinsic, i.e. the rigid-body transform between the IMU and the LiDAR
-  m_kf->x().r_il = m_config.r_il;  // lidar -> IMU rotation (r_il is i <- l, see pointlio.yaml)
+  m_kf->x().r_il = m_config.r_il;  // lidar -> IMU rotation (r_il is i <- l, see params/models/)
   m_kf->x().t_il = m_config.t_il;  // lidar -> IMU translation
   m_kf->x().bg = gyro_mean;
   if (m_config.gravity_align) {

@@ -496,7 +496,11 @@
       # (1.5 stood it 1.1 m from the 2F step up). The floor to the stair is
       # walked blind on the stair carrot. Keep it + stair_enter_dist under
       # stair_exit_ahead_dist.
-      stair_standoff: 1.0
+      stair_standoff: 1.2
+      # The standoff for a stair going DOWN from the robot, in place of
+      # stair_standoff (2026-11-25); -1 = stair_standoff for both. Same
+      # rule: keep it + stair_enter_dist under stair_exit_ahead_dist.
+      stair_standoff_down: -1.0
       stair_exit_behind_dist: 0.8
       # 2.5 -> 3.5 (2026-10-21): a switchback's landing is laid as out 0.5 m,
       # across (the flights' axes 1.5-1.9 m apart on dp), in 0.5 m -- up to
@@ -597,6 +601,21 @@
       # out of initialize() and takes controller_server down.
       time_steps: 32
       model_dt: 0.05
+      # Not upstream (2026-11-27), both off here (the G23's gait is taken to
+      # turn as commanded, with a pose of Point-LIO's own small latency):
+      # pose_latency (s) carries the robot's pose forward at the measured
+      # speed before the optimizer starts from it (controller.cpp
+      # predictPose()); yaw_response is the gait's measured yaw rate per
+      # commanded one, which the motion model predicts with (empty = the
+      # identity; syncai_util/yaw_response.hpp). The M20 sets both
+      # (params/models/m20.yaml has the measurements). The tables are
+      # startup-only.
+      pose_latency: 0.0
+      yaw_response:
+        left_command: [0.0]
+        left_rate: [0.0]
+        right_command: [0.0]
+        right_rate: [0.0]
       # Upstream's default 1000 (the README example uses 2000). Measure the
       # controller process's CPU on the Orin before raising it or time_steps:
       # a cycle past 50 ms shows up as "Control loop missed its desired rate".
@@ -948,6 +967,8 @@
       # walked blind on the stair carrot. Keep it + stair_enter_dist under
       # stair_exit_ahead_dist.
       stair_standoff: 1.0
+      # = FollowPath.stair_standoff_down (see there).
+      stair_standoff_down: -1.0
       stair_exit_behind_dist: 0.8
       # 2.5 -> 3.5 (2026-10-21): a switchback's landing is laid as out 0.5 m,
       # across (the flights' axes 1.5-1.9 m apart on dp), in 0.5 m -- up to

@@ -32,6 +32,13 @@
 # (pointlio's topics, the map PCD path, the boot pose) are passed as a second
 # parameters dict that overrides the file. No generated files involved.
 #
+# Between the two sits the robot model's file,
+# params/models/<robot_model>.yaml in this package: what the
+# model [system] robot_model names changes from the installed file (the
+# lidar's height above the ground). A model with no such file fails the launch
+# rather than run on another robot's values; the helpers are copied from
+# controller_server.launch.py, not shared.
+#
 # The robot_id-dependent values are parameter overrides, not remappings: the
 # node builds its message_filters subscribers from parameter values (absolute
 # names into pointlio's namespace, which a relative name from /<robot_id> could
@@ -56,6 +63,8 @@
 import configparser
 import json
 import os
+
+import yaml
 
 import launch
 import launch_ros.actions
@@ -92,6 +101,91 @@ def read_robot_id(config_path: str) -> str:
         return FALLBACK_ROBOT_ID
 
     return robot_id
+
+
+def count_leaves(node) -> int:
+    if isinstance(node, dict):
+        return sum(count_leaves(v) for v in node.values())
+    return 1
+
+
+# The model an INI that names none is taken to be: the one every factory params
+# file in this workspace was written for (config/models/README.md).
+FALLBACK_ROBOT_MODEL = "g23"
+
+
+def read_robot_model(config_path: str) -> str:
+    """[system] robot_model from the INI: which kind of robot this is.
+
+    Lower-cased, because it names a file (params/models/<model>.yaml). A
+    missing INI or key falls back to FALLBACK_ROBOT_MODEL with a warning, the
+    way robot_id falls back: an INI written before 2026-11 has no such key and
+    is a G23's.
+    """
+    config = configparser.ConfigParser()
+    config.read(config_path)
+    model = config.get("system", "robot_model", fallback="").strip().lower()
+    if not model:
+        logger.warning(
+            f"No [system] robot_model in '{config_path}'; "
+            f"falling back to '{FALLBACK_ROBOT_MODEL}'"
+        )
+        return FALLBACK_ROBOT_MODEL
+    return model
+
+
+def model_params_path(pkg_share: str, model: str) -> str:
+    """params/models/<model>.yaml in this package's share: the model's file.
+
+    It sits beside the factory params file it lays over, as
+    syncai_driver_manager's does, so each package owns its per-model values
+    and a key renamed in the factory file is renamed in the model files in the
+    same commit. Being installed, a new model's file needs a colcon build of
+    the package before a launch finds it (--symlink-install links each file,
+    not the directory); model_params_file:= names any file without one.
+    """
+    return os.path.join(pkg_share, "params", "models", f"{model}.yaml")
+
+
+def model_params(path: str, model: str):
+    """Return the robot model's params file for this launch, or None when it
+    holds no key.
+
+    Loaded after the factory params: what this *model* of robot changes from
+    them (body size, gait limits, sensor mount). Nothing here is skipped: a
+    missing or unreadable file fails the launch. Falling back to the factory
+    values would start another robot on the G23's footprint and gait floors
+    and look healthy doing it, so a model that changes nothing here says so
+    with a file that holds no key (each package's params/models/g23.yaml) -- and
+    that file is not handed to rcl, which is never given an empty block.
+    """
+    if not os.path.isfile(path):
+        raise RuntimeError(
+            f"robot_model '{model}': '{path}' does not exist, so this launch has no "
+            f"{model} parameters and will not start on another model's. Write the file "
+            "in this package's params/models/ and rebuild it (a block with no key means "
+            "no difference), or fix [system] robot_model."
+        )
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        if not isinstance(data, dict):
+            raise ValueError("top level is not a mapping")
+        keys = 0
+        for node, section in data.items():
+            if not isinstance(section, dict) or "ros__parameters" not in section:
+                raise ValueError(f"'{node}' has no ros__parameters block")
+            keys += count_leaves(section["ros__parameters"] or {})
+    except (OSError, ValueError, yaml.YAMLError) as e:
+        raise RuntimeError(
+            f"robot_model '{model}': '{path}' is unreadable ({e}); not starting on "
+            "the factory params alone"
+        ) from e
+    if keys == 0:
+        logger.info(f"robot_model '{model}': '{path}' holds no key; factory params as they are")
+        return None
+    logger.info(f"robot_model '{model}': '{path}' loaded, {keys} key(s) over the factory params")
+    return path
 
 
 def read_map_pcd(config_path: str) -> str:
@@ -184,7 +278,8 @@ def read_last_pose(path: str, map_pcd: str):
         with open(path, encoding="utf-8") as f:
             fields = json.load(f)
         # bool is an int subclass; a number has to be a real number here, the
-        # same rule the node's own reader applies (loadLastPose).
+        # same rule as loadLastPose (last_pose_store.h; the node itself never
+        # reads this file).
         pose = {}
         for key in ("x", "y", "ground_z", "yaw"):
             value = fields[key]
@@ -305,6 +400,19 @@ def launch_setup(context, *args, **kwargs):
             config_path
         )
 
+    # The robot model's own values, between the installed params and the
+    # robot_id overrides: params/models/<robot_model>.yaml in this package.
+    # A model without that file fails the launch here (model_params).
+    robot_model = read_robot_model(config_path)
+    model_path = LaunchConfiguration("model_params_file").perform(context)
+    if not model_path:
+        model_path = model_params_path(FindPackageShare("syncai_localizer").find("syncai_localizer"), robot_model)
+    model_overlay = model_params(model_path, robot_model)
+
+    parameters = [localizer_params_file()]
+    if model_overlay:
+        parameters.append(model_overlay)
+
     # `name=` is fine here, unlike the planner / controller launches: this
     # process hosts exactly one node, so there is no second node to be remapped
     # onto the same name and lose its parameters.
@@ -316,9 +424,10 @@ def launch_setup(context, *args, **kwargs):
             executable="localizer_node",
             name="localizer_node",
             output="screen",
-            # params file first, robot_id overrides second — later entries win
+            # params file first, the robot model's second, robot_id overrides
+            # last — later entries win
             parameters=[
-                localizer_params_file(),
+                *parameters,
                 localizer_overrides(robot_id, map_pcd, initial_pose, last_pose_file),
             ],
         ),
@@ -331,8 +440,14 @@ def generate_launch_description():
             DeclareLaunchArgument(
                 "system_config",
                 default_value=DEFAULT_SYSTEM_INI,
-                description="Path to the system INI file providing [system] robot_id, "
-                "[map] pcd and the optional [initial_pose]",
+                description="Path to the system INI file providing [system] robot_id "
+                "and robot_model, [map] pcd and the optional [initial_pose]",
+            ),
+            DeclareLaunchArgument(
+                "model_params_file",
+                default_value="",
+                description="Robot-model params YAML loaded after the installed params; "
+                "empty = params/models/<robot_model>.yaml in this package",
             ),
             OpaqueFunction(function=launch_setup),
         ]

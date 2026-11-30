@@ -38,14 +38,28 @@ struct State
   void initGravityDir(const V3D & gravity_dir) { g = gravity_dir.normalized() * State::gravity; }
 
   void operator+=(const V30D & delta);
+};
 
-  friend std::ostream & operator<<(std::ostream & os, const State & state);
+// What updateIMU did with one sample. The saturation flags are the filter's
+// own verdict on it, read by the health log, so that what is counted is what
+// was dropped and not a second test that has to be kept in step.
+struct ImuUpdate
+{
+  // At least one axis went into the update
+  bool applied = false;
+  // At least one gyro / accelerometer axis was at or over satu_gyro /
+  // satu_acc and left out
+  bool gyro_saturated = false;
+  bool acc_saturated = false;
 };
 
 class PointEKF
 {
 public:
-  PointEKF() = default;
+  // On Config's defaults until setConfig() is given the node's: the
+  // thresholds and noises have one set of defaults, Config's, and the
+  // covariance is never read uninitialised.
+  PointEKF() { setConfig(Config()); }
 
   void setConfig(const Config & config);
 
@@ -62,8 +76,8 @@ public:
   void updateLidar(const HMatX12D & H, const Eigen::VectorXd & z, int rows);
 
   // IMU-as-measurement update (output model). Saturated axes are dropped;
-  // returns false if every axis is saturated and the update is skipped.
-  bool updateIMU(const V3D & gyro, const V3D & acc);
+  // with every axis saturated the update is skipped (applied false).
+  ImuUpdate updateIMU(const V3D & gyro, const V3D & acc);
 
   State & x() { return m_x; }
 
@@ -78,9 +92,10 @@ private:
   M30D m_F;
   M30X12D m_G;
   M12D m_Q;
-  double m_satu_gyro = 35.0;
-  double m_satu_acc = 30.0;
-  double m_imu_meas_omg_cov = 0.1;
-  double m_imu_meas_acc_cov = 0.1;
-  double m_lidar_meas_cov = 0.01;
+  // From setConfig()
+  double m_satu_gyro;
+  double m_satu_acc;
+  double m_imu_meas_omg_cov;
+  double m_imu_meas_acc_cov;
+  double m_lidar_meas_cov;
 };

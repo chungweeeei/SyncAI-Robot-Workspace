@@ -31,6 +31,9 @@
 # install/localizer) rather than keeping it.
 #
 # `src/third-party/` is gitignored -- these repos are materialised, not committed.
+# Repos of which only some directories are wanted (DEEP Robotics' sdk_deploy,
+# for its drdds) are not here: vcstool clones whole, so they are in
+# third-party-sparse.repos and arrive through scripts/sparse_import.sh.
 # To bump one, edit its `version` here and commit that one-line diff; the old
 # two-commit submodule dance (checkout inside, commit the pointer outside) is gone.
 # Every other host follows it with scripts/sync.sh, which checks the new pin out

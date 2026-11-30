@@ -18,8 +18,9 @@
 # before syncai_lio_bridge.
 #
 # Publishes:
-#   * The G23 body TF tree via robot_state_publisher (reads the URDF under
-#     description/). The URDF root link is base_link, so with frame_prefix the
+#   * The robot's body TF tree via robot_state_publisher (reads the model's
+#     URDF under description/; what follows describes G23.urdf, the one every
+#     robot ran until 2026-11). The URDF root link is base_link, so with frame_prefix the
 #     legs hang directly off <robot_id>/base_link (odom->base_link comes from
 #     LIO). The fixed joints (the 4 *_Ankle, lidar_top_joint,
 #     lidar_top_imu_joint and camera_optical_joint) go to /tf_static; the 12
@@ -37,7 +38,13 @@
 #     argument; both were dropped when the extrinsic moved into the URDF,
 #     because a height-only argument could not carry the pitch.
 #   * The Livox MID360 / MID360s point cloud, via the livox_ros_driver2 node,
-#     stamped <robot_id>/lidar_top.
+#     stamped <robot_id>/lidar_top -- only for a robot model whose params carry
+#     the /**/livox_lidar_publisher block (the G23's g23.yaml; has_livox_block).
+#     A model without one (the M20, whose lidars are the vendor stack's) gets
+#     no driver.
+#   * <robot_id>/joint_states, for a model MODEL_JOINT_STATES names (the M20:
+#     syncai_m20_joint_state, from the vendor's /JOINTS_DATA_10HZ), so its leg and
+#     wheel links reach /tf through robot_state_publisher.
 #
 # No camera. This file could start the TechNexion camera through vizionsdk_ros2
 # (use_camera:=true, off by default) until 2026-10-17, when that node was
@@ -53,8 +60,17 @@
 # own IP and model ([sensor.lidar] ip / type), which are per-robot hardware
 # identity and belong next to robot_id rather than in a shared params file.
 #
-# Node parameters live in params/bringup.yaml under /**/ wildcard keys. Only the
-# values that cannot be static are set here, appended after the file so they win:
+# The INI's [system] robot_model (g23 when absent) picks the URDF (MODEL_URDF)
+# and the model's own values, params/models/<robot_model>.yaml in this
+# package, loaded after params/bringup.yaml: on the G23, the whole Livox
+# driver block, host_ip included.
+# A model with no such file fails the launch rather than come up on another
+# robot's values; the helpers are copied from controller_server.launch.py, not
+# shared, as every launch's are.
+#
+# Node parameters live in params/bringup.yaml and the model's file under /**/
+# wildcard keys. Only the values that cannot be static are set here, appended
+# after the files so they win:
 # the URDF text, frame_prefix, the <robot_id>/-prefixed frame_id, and the path to
 # the livox user config. use_sim_time is set ONLY in the YAML, per the workspace
 # rule — a launch-level override placed after the file silently beats it.
@@ -159,6 +175,30 @@ LIVOX_MODELS = {"mid360": "MID360", "mid360s": "Mid360s"}
 # raise.
 FALLBACK_LIDAR_MODEL = "mid360"
 
+# The URDF robot_state_publisher reads for each [system] robot_model, under
+# description/. A table rather than "<MODEL>.urdf" by convention, so that a
+# model is listed here only once its URDF carries the links the stack hangs
+# things on: the frame its cloud is stamped with, the IMU Point-LIO's body
+# frame is, and the camera's. They are named per model, not by convention --
+# the G23's lidar_top / lidar_top_imu / camera_optical_frame, the M20's
+# lidar_link / imu (its cameras are the vendor's, and nothing of ours reads
+# them yet) -- and the two consumers that close a TF chain on the IMU's link
+# name it in their own per-model params (syncai_lio_bridge's and
+# syncai_robot_state's lidar_frame). Until 2026-11-25 the bridge's was
+# lidar_top_imu for every robot, and on an M20 it published no odometry.
+MODEL_URDF = {"g23": "G23.urdf", "m20": "M20.urdf"}
+
+# The node that publishes <robot_id>/joint_states for a model, as (package,
+# executable): robot_state_publisher puts a URDF's revolute / continuous joints
+# on /tf only from that topic. The M20's is syncai_m20_joint_state, which
+# converts the vendor's /JOINTS_DATA_10HZ (2026-11-24; its 10 Hz copy of
+# /JOINTS_DATA, so the M20's leg TF is 10 Hz). The G23 has none on purpose:
+# its leg angles reach their only consumer (the console's 3D model) over
+# syncai_driver_manager's motor_states, so its legs stay off /tf. Named here
+# and not in package.xml, so a G23 build needs neither the package nor the
+# vendor's drdds it depends on.
+MODEL_JOINT_STATES = {"m20": ("syncai_m20_joint_state", "m20_joint_state_node")}
+
 logger = launch_logging.get_logger("bringup.launch")
 
 
@@ -180,6 +220,91 @@ def read_robot_id(config_path: str) -> str:
         return FALLBACK_ROBOT_ID
 
     return robot_id
+
+
+def count_leaves(node) -> int:
+    if isinstance(node, dict):
+        return sum(count_leaves(v) for v in node.values())
+    return 1
+
+
+# The model an INI that names none is taken to be: the one every factory params
+# file in this workspace was written for (config/models/README.md).
+FALLBACK_ROBOT_MODEL = "g23"
+
+
+def read_robot_model(config_path: str) -> str:
+    """[system] robot_model from the INI: which kind of robot this is.
+
+    Lower-cased, because it names a file (params/models/<model>.yaml). A
+    missing INI or key falls back to FALLBACK_ROBOT_MODEL with a warning, the
+    way robot_id falls back: an INI written before 2026-11 has no such key and
+    is a G23's.
+    """
+    config = configparser.ConfigParser()
+    config.read(config_path)
+    model = config.get("system", "robot_model", fallback="").strip().lower()
+    if not model:
+        logger.warning(
+            f"No [system] robot_model in '{config_path}'; "
+            f"falling back to '{FALLBACK_ROBOT_MODEL}'"
+        )
+        return FALLBACK_ROBOT_MODEL
+    return model
+
+
+def model_params_path(pkg_share: str, model: str) -> str:
+    """params/models/<model>.yaml in this package's share: the model's file.
+
+    It sits beside the factory params file it lays over, as
+    syncai_driver_manager's does, so each package owns its per-model values
+    and a key renamed in the factory file is renamed in the model files in the
+    same commit. Being installed, a new model's file needs a colcon build of
+    the package before a launch finds it (--symlink-install links each file,
+    not the directory); model_params_file:= names any file without one.
+    """
+    return os.path.join(pkg_share, "params", "models", f"{model}.yaml")
+
+
+def model_params(path: str, model: str):
+    """Return the robot model's params file for this launch, or None when it
+    holds no key.
+
+    Loaded after the factory params: what this *model* of robot changes from
+    them (body size, gait limits, sensor mount). Nothing here is skipped: a
+    missing or unreadable file fails the launch. Falling back to the factory
+    values would start another robot on the G23's footprint and gait floors
+    and look healthy doing it, so a model that changes nothing here says so
+    with a file that holds no key (each package's params/models/g23.yaml) -- and
+    that file is not handed to rcl, which is never given an empty block.
+    """
+    if not os.path.isfile(path):
+        raise RuntimeError(
+            f"robot_model '{model}': '{path}' does not exist, so this launch has no "
+            f"{model} parameters and will not start on another model's. Write the file "
+            "in this package's params/models/ and rebuild it (a block with no key means "
+            "no difference), or fix [system] robot_model."
+        )
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        if not isinstance(data, dict):
+            raise ValueError("top level is not a mapping")
+        keys = 0
+        for node, section in data.items():
+            if not isinstance(section, dict) or "ros__parameters" not in section:
+                raise ValueError(f"'{node}' has no ros__parameters block")
+            keys += count_leaves(section["ros__parameters"] or {})
+    except (OSError, ValueError, yaml.YAMLError) as e:
+        raise RuntimeError(
+            f"robot_model '{model}': '{path}' is unreadable ({e}); not starting on "
+            "the factory params alone"
+        ) from e
+    if keys == 0:
+        logger.info(f"robot_model '{model}': '{path}' holds no key; factory params as they are")
+        return None
+    logger.info(f"robot_model '{model}': '{path}' loaded, {keys} key(s) over the factory params")
+    return path
 
 
 def read_lidar_ip(config_path: str) -> str:
@@ -252,26 +377,57 @@ def read_lidar_type(config_path: str) -> str:
     return FALLBACK_LIDAR_MODEL
 
 
-def read_host_ip(params_path: str) -> str:
-    """Read host_ip from the livox node's block in the params YAML.
+def has_livox_block(*params_paths: str) -> bool:
+    """Whether any of the params files has a /**/livox_lidar_publisher block.
+
+    That block is what says this model's lidar is a Livox of ours: since
+    2026-11-24 it lives only in the model's file (params/models/g23.yaml), not
+    in the factory params, so a model whose file leaves it out -- the M20, whose
+    lidars are the vendor stack's on /LIDAR/POINTS_UDP -- gets no driver at all,
+    rather than one started on code defaults with no host IP. Decided by the
+    files, not by a table of models here, so that adding a Livox to a model is a
+    params change only. A block with no key still counts: it says "a Livox, on
+    the defaults".
+    """
+    for params_path in params_paths:
+        with open(params_path, "r") as f:
+            params = yaml.safe_load(f) or {}
+        if LIVOX_PARAMS_KEY in params:
+            return True
+    return False
+
+
+def read_host_ip(*params_paths: str) -> str:
+    """Read host_ip from the livox node's block in the params YAML(s).
 
     The host IP is the address of the machine's interface on the lidar's subnet
     — the driver binds its receive sockets to it, so it is per-robot wiring, not
-    a property of the lidar. It lives in the params file (rather than the INI)
-    because that is where every other livox setting already is; it is read back
-    out here because the value is needed to render JSON, not to set a ROS param.
-    """
-    with open(params_path, "r") as f:
-        params = yaml.safe_load(f) or {}
+    a property of the lidar. It lives in the params files (rather than the INI)
+    because that is where every other livox setting already is -- since
+    2026-11-24 the robot model's file (params/models/g23.yaml), which holds the
+    whole livox block; the factory file holds none. It is read back out here
+    because the value is needed to render JSON, not to set a ROS param.
 
-    host_ip = (
-        params.get(LIVOX_PARAMS_KEY, {}).get("ros__parameters", {}).get("host_ip", "")
-    )
-    host_ip = str(host_ip).strip()
+    Given the files in the order the node loads them (the factory params, then
+    the robot model's when it holds a key), the last one that sets host_ip
+    wins, as it does for the ROS parameter: the JSON the driver binds to must
+    not disagree with the parameter it reports.
+    """
+    host_ip = ""
+    for params_path in params_paths:
+        with open(params_path, "r") as f:
+            params = yaml.safe_load(f) or {}
+
+        block = (params.get(LIVOX_PARAMS_KEY) or {}).get("ros__parameters") or {}
+        value = str(block.get("host_ip", "")).strip()
+        if value:
+            host_ip = value
+
     if not host_ip:
         raise RuntimeError(
-            f"No host_ip under '{LIVOX_PARAMS_KEY}' in '{params_path}'. Set it "
-            "to this machine's IP on the lidar subnet (`ip -4 addr`)."
+            f"No host_ip under '{LIVOX_PARAMS_KEY}' in {list(params_paths)}. Set it "
+            "in the robot model's params/models/<robot_model>.yaml to this machine's "
+            "IP on the lidar subnet (`ip -4 addr`)."
         )
 
     return host_ip
@@ -403,11 +559,42 @@ def launch_setup(context, *args, **kwargs):
     config_path = LaunchConfiguration("system_config").perform(context)
     robot_id = read_robot_id(config_path)
 
-    urdf_file = LaunchConfiguration("urdf_file").perform(context)
+    # The robot model picks two things here: the URDF, and the model's own
+    # values over the factory params (params/models/<robot_model>.yaml in
+    # this package; a model without that file fails the launch in
+    # model_params).
+    robot_model = read_robot_model(config_path)
+
+    # An explicit urdf_file:= wins; otherwise the model's. A model with no
+    # URDF listed fails here rather than publish the G23's legs under another
+    # robot's base_link.
+    urdf_file = LaunchConfiguration("urdf_file").perform(context).strip()
+    if not urdf_file:
+        if robot_model not in MODEL_URDF:
+            raise RuntimeError(
+                f"robot_model '{robot_model}' has no URDF in MODEL_URDF "
+                f"({sorted(MODEL_URDF)}). Add it to bringup.launch.py, or pass urdf_file:=."
+            )
+        urdf_file = MODEL_URDF[robot_model]
+    logger.info(f"robot_model '{robot_model}': robot_state_publisher on '{urdf_file}'")
+
     # Resolved as well as passed through: the nodes get the file itself, and
     # write_livox_config needs one value out of it (see read_host_ip).
     params_path = LaunchConfiguration("params_file").perform(context)
     params_file = LaunchConfiguration("params_file")
+
+    model_path = LaunchConfiguration("model_params_file").perform(context)
+    if not model_path:
+        model_path = model_params_path(get_package_share_directory("syncai_bringup"), robot_model)
+    model_overlay = model_params(model_path, robot_model)
+
+    # What both nodes load before their computed overrides, and what
+    # read_host_ip reads back in the same order.
+    params_paths = [params_path]
+    parameters = [params_file]
+    if model_overlay:
+        params_paths.append(model_overlay)
+        parameters.append(model_overlay)
 
     # Load the URDF. robot_state_publisher only parses the kinematic tree for
     # TF; meshes (referenced with relative ../meshes/ paths) are never loaded
@@ -431,16 +618,54 @@ def launch_setup(context, *args, **kwargs):
         namespace=robot_id,
         output="screen",
         parameters=[
-            params_file,
+            *parameters,
             {
-                # Computed here, so appended after the params file to win over
-                # it: the URDF text read off disk, and the frame prefix which
+                # Computed here, so appended after the params files to win over
+                # them: the URDF text read off disk, and the frame prefix which
                 # needs the resolved robot_id.
                 "robot_description": robot_description,
                 "frame_prefix": f"{robot_id}/",
             },
         ],
     )
+
+    nodes = [robot_state_publisher]
+
+    # The model's joint_states source, in the same namespace, so it publishes
+    # the /<robot_id>/joint_states this robot_state_publisher subscribes to.
+    if robot_model in MODEL_JOINT_STATES:
+        package, executable = MODEL_JOINT_STATES[robot_model]
+        logger.info(f"robot_model '{robot_model}': joint_states from {package}")
+        nodes.append(
+            Node(
+                package=package,
+                executable=executable,
+                namespace=robot_id,
+                output="screen",
+            )
+        )
+
+    # Only for a model whose params carry the Livox block (has_livox_block).
+    # Without it this launch is robot_state_publisher alone: the URDF's fixed
+    # joints on /tf_static, and its moving ones once something publishes
+    # /joint_states. model_params drops a model file that holds no key, so
+    # params_paths is checked rather than the file itself -- an empty livox
+    # block there would not reach the node either.
+    xfer_format_arg = LaunchConfiguration("livox_xfer_format").perform(context)
+    if not has_livox_block(*params_paths):
+        logger.info(
+            f"robot_model '{robot_model}': no '{LIVOX_PARAMS_KEY}' block in "
+            f"{params_paths}, so no Livox driver"
+        )
+        if xfer_format_arg.strip():
+            # The calibration session asks for PointCloud2 from a driver this
+            # model does not run: its bag would have no lidar in it. Said here
+            # because nothing else would say it.
+            logger.warning(
+                f"livox_xfer_format:={xfer_format_arg} ignored: robot_model "
+                f"'{robot_model}' runs no Livox driver"
+            )
+        return nodes
 
     # Livox driver, brought over from
     # livox_ros_driver2/launch_ROS2/msg_MID360_launch.py. The user config JSON
@@ -452,7 +677,7 @@ def launch_setup(context, *args, **kwargs):
         robot_id,
         read_lidar_type(config_path),
         read_lidar_ip(config_path),
-        read_host_ip(params_path),
+        read_host_ip(*params_paths),
     )
     livox_overrides = {
         # Both are derived from the resolved robot_id, so they are appended
@@ -467,9 +692,7 @@ def launch_setup(context, *args, **kwargs):
     # whose calibration tool reads PointCloud2 only. The topic name stays the
     # same and only its type changes, so this must never be set in a session
     # that also runs pointlio.
-    xfer_format = resolve_xfer_format(
-        LaunchConfiguration("livox_xfer_format").perform(context)
-    )
+    xfer_format = resolve_xfer_format(xfer_format_arg)
     if xfer_format is not None:
         livox_overrides["xfer_format"] = xfer_format
 
@@ -479,10 +702,10 @@ def launch_setup(context, *args, **kwargs):
         name=LIVOX_NODE_NAME,
         namespace=robot_id,
         output="screen",
-        parameters=[params_file, livox_overrides],
+        parameters=[*parameters, livox_overrides],
     )
 
-    return [robot_state_publisher, livox_driver]
+    return [*nodes, livox_driver]
 
 
 def generate_launch_description():
@@ -505,17 +728,25 @@ def generate_launch_description():
 
     declare_urdf_file = DeclareLaunchArgument(
         "urdf_file",
-        default_value="G23.urdf",
+        default_value="",
         description="URDF file name under syncai_bringup/description/ for "
         "robot_state_publisher (capsule collisions swapped to cylinder so "
-        "urdfdom can parse it; TF-only, collision fidelity not needed)",
+        "urdfdom can parse it; TF-only, collision fidelity not needed). Empty "
+        "(default) = the one MODEL_URDF lists for the INI's [system] robot_model",
+    )
+
+    declare_model_params_file = DeclareLaunchArgument(
+        "model_params_file",
+        default_value="",
+        description="Robot-model params YAML loaded after params_file; empty = "
+        "params/models/<robot_model>.yaml in this package",
     )
 
     declare_livox_xfer_format = DeclareLaunchArgument(
         "livox_xfer_format",
         default_value="",
         description="Override the livox driver's xfer_format: 0 = PointCloud2, "
-        "1 = CustomMsg. Empty (default) keeps params/bringup.yaml's 1, which "
+        "1 = CustomMsg. Empty (default) keeps the model params' 1, which "
         "Point-LIO needs; 0 is for config/sessions/calib_lidar_camera.yaml only",
     )
 
@@ -523,6 +754,7 @@ def generate_launch_description():
         [
             declare_system_config,
             declare_params_file,
+            declare_model_params_file,
             declare_urdf_file,
             declare_livox_xfer_format,
             OpaqueFunction(function=launch_setup),

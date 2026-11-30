@@ -10,13 +10,6 @@ using PointVec = std::vector<PointType, Eigen::aligned_allocator<PointType>>;
 
 using M3D = Eigen::Matrix3d;
 using V3D = Eigen::Vector3d;
-using M3F = Eigen::Matrix3f;
-using V3F = Eigen::Vector3f;
-using M2D = Eigen::Matrix2d;
-using V2D = Eigen::Vector2d;
-using M2F = Eigen::Matrix2f;
-using V2F = Eigen::Vector2f;
-using M4D = Eigen::Matrix4d;
 using V4D = Eigen::Vector4d;
 
 template <typename T>
@@ -25,6 +18,9 @@ using Vec = std::vector<T>;
 bool esti_plane(PointVec & points, const double & thresh, V4D & out);
 
 float sq_dist(const PointType & p1, const PointType & p2);
+
+// A copy of `inp` moved by the rigid transform (r, t)
+CloudType::Ptr transformCloud(const CloudType::Ptr & inp, const M3D & r, const V3D & t);
 
 struct Config
 {
@@ -50,9 +46,9 @@ struct Config
   double imu_meas_acc_cov = 0.1;
   // Saturation thresholds: axes at/over these are dropped from the IMU update.
   // satu_gyro in rad/s; satu_acc in m/s^2 AFTER imu_acc_scale is applied.
-  // satu_acc sits just under the MID360 IMU's clip (4.004 g = 39.28 m/s^2 at
-  // imu_acc_scale 9.81): at 30 it also dropped the gait's 3.06-4.0 g impacts,
-  // ~90 % of them real readings (2026-11-09).
+  // Each robot model sets its own (params/models/). These defaults are the
+  // G23's -- satu_acc just under the MID360 IMU's clip, g23.yaml has the
+  // numbers -- and what test_fixed_gravity runs on.
   double satu_gyro = 35.0;
   double satu_acc = 39.0;
 
@@ -67,10 +63,9 @@ struct Config
   bool gravity_align = true;
   // Initial covariance of the gravity state g (m^2/s^4 per axis). g has no
   // process noise, so at 0 it is never corrected: 9.81 along the direction
-  // the static init found, for good. The port's 1e-4 let the updates move it,
-  // and since at rest |g| and the accelerometer bias along gravity explain the
-  // same reading, walking pushed |g| down ~0.014 an hour on robot01 (both
-  // local-map rules), tilting the world with it. The bias now takes it.
+  // the static init found, for good, and the accelerometer bias takes what
+  // the updates would otherwise push into |g| (the README's "Gravity and the
+  // accelerometer's clip" has the drift the port's 1e-4 gave).
   double gravity_init_cov = 0.0;
   bool esti_il = false;
   M3D r_il = M3D::Identity();
