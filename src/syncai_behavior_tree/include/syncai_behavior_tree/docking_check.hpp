@@ -84,6 +84,13 @@ public:
   /// On the dock, for IsDocked: charging, or on the contacts and not charging
   static bool isDocked(uint8_t value) { return value == kCharging || value == kDockedNotCharging; }
 
+  /// For DockStateSettled: the robot is entering or leaving its dock, or
+  /// reports a docking error, so no tree may start on it
+  static bool isUnsettled(uint8_t value)
+  {
+    return value == kEntering || value == kExiting || value == kError;
+  }
+
 private:
   bool entered_{false};
 };

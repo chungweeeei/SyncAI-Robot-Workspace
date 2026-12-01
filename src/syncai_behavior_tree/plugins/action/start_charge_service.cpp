@@ -14,7 +14,7 @@ constexpr int32_t kAccepted = 1;
 
 StartChargeService::StartChargeService(
   const std::string & service_node_name, const BT::NodeConfiguration & conf)
-: BtServiceNode<drdds::srv::StdSrvInt32>(service_node_name, conf, "/CHARGE")
+: BtServiceNode<drdds::srv::StdSrvInt32>(service_node_name, conf, "/CHARGE", /*wait_at_load=*/false)
 {
 }
 
@@ -49,6 +49,11 @@ void StartChargeService::on_timeout()
   report_failure(
     service_name_ + " did not answer within " + std::to_string(server_timeout_.count()) + " ms",
     /*attributed=*/false);
+}
+
+void StartChargeService::on_server_unavailable()
+{
+  report_failure(service_name_ + " is not available (the robot's own charging service)");
 }
 
 }  // namespace syncai_behavior_tree

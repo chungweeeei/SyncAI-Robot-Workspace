@@ -3,6 +3,7 @@
 #include <chrono>
 #include <string>
 
+#include "syncai_behavior_tree/blackboard_keys.hpp"
 #include "syncai_behavior_tree/docking_check.hpp"
 
 namespace syncai_behavior_tree
@@ -26,7 +27,7 @@ IsDockedCondition::IsDockedCondition(const std::string & name, const BT::NodeCon
     [this](std_msgs::msg::UInt8::ConstSharedPtr msg) { latest_ = msg->data; }, options);
 }
 
-BT::NodeStatus IsDockedCondition::tick()
+std::optional<uint8_t> IsDockedCondition::readStatus()
 {
   callback_group_executor_.spin_some(std::chrono::nanoseconds(0));
   if (!latest_) {
@@ -37,6 +38,12 @@ BT::NodeStatus IsDockedCondition::tick()
       callback_group_executor_.spin_once(std::chrono::milliseconds(50));
     }
   }
+  return latest_;
+}
+
+BT::NodeStatus IsDockedCondition::tick()
+{
+  readStatus();
   const bool docked = latest_ && DockingCheck::isDocked(*latest_);
   if (docked) {
     RCLCPP_INFO(
@@ -46,10 +53,29 @@ BT::NodeStatus IsDockedCondition::tick()
   return docked ? BT::NodeStatus::SUCCESS : BT::NodeStatus::FAILURE;
 }
 
+BT::NodeStatus DockStateSettledCondition::tick()
+{
+  const auto status = readStatus();
+  if (!status || !DockingCheck::isUnsettled(*status)) {
+    return BT::NodeStatus::SUCCESS;
+  }
+  const std::string detail = std::string(sub_->get_topic_name()) + " " +
+                             std::to_string(static_cast<unsigned>(*status)) + ": " +
+                             DockingCheck::name(*status);
+  RCLCPP_ERROR(node_->get_logger(), "[DockStateSettled] refusing the goal (%s)", detail.c_str());
+  // As BtServiceNode::report_failure(): the navigator maps the node name to DOCK_FAILED
+  auto bb = config().blackboard;
+  bb->set<std::string>(blackboard_keys::kFailedNode, registrationName());
+  bb->set<std::string>(blackboard_keys::kFailureMsg, detail);
+  bb->set<uint16_t>(blackboard_keys::kFailureCode, 0);
+  return BT::NodeStatus::FAILURE;
+}
+
 }  // namespace syncai_behavior_tree
 
 #include "behaviortree_cpp_v3/bt_factory.h"
 BT_REGISTER_NODES(factory)
 {
   factory.registerNodeType<syncai_behavior_tree::IsDockedCondition>("IsDocked");
+  factory.registerNodeType<syncai_behavior_tree::DockStateSettledCondition>("DockStateSettled");
 }

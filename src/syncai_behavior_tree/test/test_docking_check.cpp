@@ -70,6 +70,16 @@ TEST(DockingCheck, DockedIsChargingOrOnTheContacts)
   EXPECT_FALSE(DockingCheck::isDocked(DockingCheck::kError));
 }
 
+TEST(DockingCheck, UnsettledIsEnteringExitingOrError)
+{
+  EXPECT_TRUE(DockingCheck::isUnsettled(DockingCheck::kEntering));
+  EXPECT_TRUE(DockingCheck::isUnsettled(DockingCheck::kExiting));
+  EXPECT_TRUE(DockingCheck::isUnsettled(DockingCheck::kError));
+  EXPECT_FALSE(DockingCheck::isUnsettled(DockingCheck::kIdle));
+  EXPECT_FALSE(DockingCheck::isUnsettled(DockingCheck::kCharging));
+  EXPECT_FALSE(DockingCheck::isUnsettled(DockingCheck::kDockedNotCharging));
+}
+
 TEST(UndockingCheck, ChargingExitingIdleSucceeds)
 {
   UndockingCheck check;

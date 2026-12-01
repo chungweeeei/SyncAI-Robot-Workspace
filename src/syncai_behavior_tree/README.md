@@ -90,7 +90,10 @@ lifecycle configure step in this stack):
 
 Step 6 is the reason startup order matters: a `BtActionNode`/`BtServiceNode`
 constructor **throws if its action/service server is not up** within
-`wait_for_service_timeout`. Loading `move.xml` therefore requires the planner,
+`wait_for_service_timeout` — but a `BtServiceNode` built with
+`wait_at_load = false` (`StartCharge` / `Undock`: `/CHARGE` is needed only on
+the charger) waits at its first tick instead, returning RUNNING, and fails
+after the same timeout. Loading `move.xml` therefore requires the planner,
 the controller, and both costmap clear services to already be running. This is
 what the `sleep:` offsets in `config/sessions/*.yaml` are for.
 
@@ -259,6 +262,7 @@ the library name goes in `plugin_lib_names`, the tag goes in the XML.
 | `Undock` | service → `drdds/srv/StdSrvInt32` on `/CHARGE`, `command` 0 (`StartCharge`'s class, its own type so a tree cannot dock by omitting `command`) | `syncai_start_charge_service_bt_node` | as `StartCharge`, `command` default 0. The M20 stands up and walks ~1.5 m off its dock by itself. The M20's `undock.xml` and the auto undock of its `move.xml` / `patrol.xml`. 2026-11-30 |
 | `WaitForUndocking` | `StatefulActionNode`, `WaitForDocking`'s class judged by `UndockingCheck` | `syncai_wait_for_docking_action_bt_node` | in `timeout` (ms, 30000), `topic`. `SUCCESS` at 0 (idle) received during the run, or held at the start; `FAILURE` at 4 (error), at 2 / 5 after 3 (exiting) — back on the dock — or after `timeout`. robot01 took ~12 s (2 → 3 → 0). 2026-11-30 |
 | `IsDocked` | `ConditionNode`, subscribes `charge_status` (latched) | `syncai_is_docked_condition_bt_node` | in `topic`, `wait_for_status` (ms, 1000: the first tick after a tree load may come before the latched value). `SUCCESS` at 2 (charging) or 5 (on the contacts, not charging); `FAILURE` otherwise and with nothing received, so a G23 is never docked. 2026-11-30 |
+| `DockStateSettled` | `ConditionNode`, as `IsDocked` | `syncai_is_docked_condition_bt_node` | same ports. `FAILURE` at 1 (entering the dock), 3 (exiting) or 4 (error), writing `failed_node` / `failure_msg` so the goal ends `DOCK_FAILED`; `SUCCESS` otherwise and with nothing received. First node of every M20 tree. 2026-12-01 |
 | `ClearEntireCostmap` | service → `nav2_msgs/ClearEntireCostmap` | `syncai_clear_costmap_service_bt_node` | in `service_name` |
 | `ClearCostmapExceptRegion` | service | ditto | + in `reset_distance` (default 1) |
 | `ClearCostmapAroundRobot` | service | ditto | + in `reset_distance` (default 1) |

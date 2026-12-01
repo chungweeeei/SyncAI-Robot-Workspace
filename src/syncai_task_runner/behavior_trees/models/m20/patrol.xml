@@ -8,13 +8,15 @@
 
   A copy, not an include: change ../../patrol.xml and this one together;
   everything below UndockIfDocked is that tree. The shared one cannot hold
-  the undock itself: Undock waits for /CHARGE when the tree is loaded, and
-  the G23 has none. An empty behavior_tree resolves here on an M20
+  the undock itself: the G23 has no /CHARGE. Undock waits for /CHARGE
+  only when ticked, so a navigation off the charger does not need it. An empty behavior_tree resolves here on an M20
   (pose_navigator.cpp, selectBtFilename). Undock failures are DOCK_FAILED.
 -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
     <Sequence name="UndockThenNavigate">
+      <!-- Entering / leaving the dock, or a docking error: refuse (DOCK_FAILED) -->
+      <DockStateSettled/>
       <!-- Auto undock: on the charger (charge_status charging / on the
            contacts), leave it first; the robot ignores cmd_vel while it sits there -->
       <Fallback name="UndockIfDocked">

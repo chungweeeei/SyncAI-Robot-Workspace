@@ -40,12 +40,30 @@ public:
     };
   }
 
-private:
+protected:
+  /// The latched charge_status, waiting up to `wait_for_status` for a first value
+  std::optional<uint8_t> readStatus();
+
   rclcpp::Node::SharedPtr node_;
   rclcpp::CallbackGroup::SharedPtr callback_group_;
   rclcpp::executors::SingleThreadedExecutor callback_group_executor_;
   rclcpp::Subscription<std_msgs::msg::UInt8>::SharedPtr sub_;
   std::optional<uint8_t> latest_;  // written on the tick's thread (spin), no lock
+};
+
+/**
+ * @brief FAILURE, reported as the tree's failure (DOCK_FAILED), while the
+ * robot is entering or leaving its dock or reports a docking error
+ * (DockingCheck::isUnsettled); SUCCESS otherwise, and with no
+ * `charge_status`. The M20's trees start with it: a goal that arrives
+ * mid-docking must not command a robot that is not standing free.
+ */
+class DockStateSettledCondition : public IsDockedCondition
+{
+public:
+  using IsDockedCondition::IsDockedCondition;
+
+  BT::NodeStatus tick() override;
 };
 
 }  // namespace syncai_behavior_tree
