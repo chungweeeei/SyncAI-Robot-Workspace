@@ -72,6 +72,18 @@ struct Pose3
   }
 };
 
+// The parked backstop's EMA: `alpha` of the way from `last` to `cand`, rotation by slerp, both
+// ends and the result normalised. Eigen's slerp and toRotationMatrix() assume unit quaternions;
+// fed back every round without these normalisations, a rounding skew grows exponentially for
+// offset yaws near +/-105 deg (README, "The motion gate").
+inline Pose3 blendOffset(const Pose3 & last, const Pose3 & cand, double alpha)
+{
+  const Eigen::Quaterniond from = Eigen::Quaterniond(last.r).normalized();
+  const Eigen::Quaterniond to = Eigen::Quaterniond(cand.r).normalized();
+  return {
+    from.slerp(alpha, to).normalized().toRotationMatrix(), (1.0 - alpha) * last.t + alpha * cand.t};
+}
+
 // map_T_local from the body's pose in the map and in the local (odom) frame:
 // the offset that puts `odom` at `map_body`. Written out rather than as
 // map_body * odom.inverse(), which takes the products in another order.

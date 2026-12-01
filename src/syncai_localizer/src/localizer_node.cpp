@@ -775,13 +775,8 @@ bool LocalizerNode::acceptRound(const RoundInput & in, const RoundReport & repor
   const Pose3 & current_local = in.odom;
   const Pose3 & map_body = report.map_body;
 
-  // Re-orthonormalize: the ICP solution and the odom rotation are chained float products (and
-  // are fed back into the next round's prediction), so accumulated error drifts R off
-  // SO(3), and the norm of the quaternion it is converted to at broadcast time drifts with it
-  // (tf2 denormalized-quaternion warning, and the skew/scale gets read as a spurious
-  // displacement). Pull it back to a valid rotation. The blending path adds one more product
-  // to the chain, which makes this step more important there; slerp itself returns a unit
-  // quaternion.
+  // The offset is fed back into every later prediction, so it must stay on SO(3): a skewed
+  // rotation reads as a displacement, and blendOffset() normalises the blended one.
   const M3D raw_offset_r = map_body.r * current_local.r.transpose();
   Eigen::Quaterniond cand_q(raw_offset_r);
   cand_q.normalize();
@@ -791,9 +786,8 @@ bool LocalizerNode::acceptRound(const RoundInput & in, const RoundReport & repor
   V3D cand_t = -cand_r * current_local.t + map_body.t;
 
   // Build the candidate in locals and blend afterwards: writing
-  // last_offset.r first and then deriving last_offset.t from it (as this
-  // used to) would mix a blended rotation into an unblended translation.
-  // Eigen's slerp picks the short arc itself, so no sign fix-up is needed.
+  // last_offset.r first and then deriving last_offset.t from it would mix a
+  // blended rotation into an unblended translation.
   const auto & reg = m_state.last_reg;
   {
     // The services' thread reads the offset (currentMapPose) and writes it
@@ -805,9 +799,9 @@ bool LocalizerNode::acceptRound(const RoundInput & in, const RoundReport & repor
     // new run's seed. Drop the round rather than overwrite it.
     if (intake->reset_epoch != in.reset_epoch) return false;
     if (alpha < 1.0 && reg) {
-      cand_q = Eigen::Quaterniond(intake->last_offset.r).slerp(alpha, cand_q);
-      cand_r = cand_q.toRotationMatrix();
-      cand_t = (1.0 - alpha) * intake->last_offset.t + alpha * cand_t;
+      const Pose3 blended = blendOffset(intake->last_offset, Pose3{cand_r, cand_t}, alpha);
+      cand_r = blended.r;
+      cand_t = blended.t;
     }
     intake->last_offset.r = cand_r;
     intake->last_offset.t = cand_t;
@@ -1220,7 +1214,8 @@ void LocalizerNode::sendBroadCastTF(const std::optional<builtin_interfaces::msg:
   transformStamped.header.frame_id = m_config.map_frame;
   transformStamped.child_frame_id = m_config.local_frame;
   transformStamped.header.stamp = time;
-  Eigen::Quaterniond q(offset.r);
+  // tf2 consumers (lio_bridge, robot_state) drop a rotation off unit norm by more than 1e-6.
+  const Eigen::Quaterniond q = Eigen::Quaterniond(offset.r).normalized();
   const V3D & t = offset.t;
   transformStamped.transform.translation.x = t.x();
   transformStamped.transform.translation.y = t.y();
