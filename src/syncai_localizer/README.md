@@ -383,7 +383,12 @@ moved less than `min_update_trans` / `min_update_rot` since the last accepted
 registration, the previous offset is rebroadcast and GICP is skipped; a
 `max_update_interval` backstop re-registers anyway and blends the result in at
 `static_blend_alpha`. Motion-triggered updates always use α = 1, so driving is
-unchanged. A guess (any of the three) bypasses the gate and the blend and
+unchanged. The blend is `blendOffset()` (`pose3.h`), which normalises both ends
+and the slerp's result: fed back every 2 s without that, Eigen's unit-quaternion
+assumptions grew a rounding skew exponentially for an offset yaw near ±105°, and
+on 2026-12-01 a parked robot01's `map → pointlio_odom` turned 23° off (norm
+error 7 %, so `lio_bridge` had dropped the TF for five minutes before) until the
+localizer was lost. A guess (any of the three) bypasses the gate and the blend and
 opens a `post_reloc_settle` full-rate window, because the pose only converges
 over the rounds that follow. The rejected alternatives (plain EMA, plain
 deadband) and the numbers are in `params/localizer_params.yaml`; do not

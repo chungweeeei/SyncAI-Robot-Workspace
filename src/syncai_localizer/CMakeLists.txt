@@ -136,7 +136,8 @@ if(BUILD_TESTING)
   #                    fallback to the INI) is Python and is checked by hand.
   #   estimate_state   the guess the services queue and the timer accepts or
   #                    withdraws
-  #   pose3            offset x odometry, the heading rule of a planar guess
+  #   pose3            offset x odometry, the heading rule of a planar guess,
+  #                    the parked blend staying on SO(3)
   #   round_gates      the motion gate, the jump gate, the lost back-off, the
   #                    guess timeout
   #   health_judge     the health log's state and its hysteresis

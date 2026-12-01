@@ -107,3 +107,32 @@ TEST(Pose3, M4FRoundTripKeepsThePoseToFloatPrecision)
   EXPECT_TRUE(back.r.isApprox(p.r, 1e-6));
   EXPECT_TRUE(back.t.isApprox(p.t, 1e-6));
 }
+
+// robot01 2026-12-01: parked, with the offset's yaw near 105 deg, the backstop blend without its
+// normalisations grew a 1e-9 skew into a 7 % quaternion norm error and turned map -> odom 23 deg
+// off within minutes. Ideal registrations, 300 rounds: the offset must stay on SO(3) and put.
+TEST(Pose3, BlendOffsetStaysOnSO3WhenRepeatedWhileParked)
+{
+  for (const double yaw_deg : {-180.0, -150.0, -115.0, -105.0, -90.0, 0.0, 30.0, 90.0, 105.0,
+                               106.0, 115.0, 170.0}) {
+    const Pose3 truth{rpy(deg(0.9), deg(-2.0), deg(yaw_deg)), V3D(5.2, -3.6, 5.4)};
+    Pose3 offset = truth;
+    offset.r *= 1.0 + 1e-9;  // the float round trip's skew
+    for (int round = 0; round < 300; ++round) offset = blendOffset(offset, truth, 0.1);
+    SCOPED_TRACE(yaw_deg);
+    EXPECT_NEAR(Eigen::Quaterniond(offset.r).norm(), 1.0, 1e-12);
+    EXPECT_TRUE((offset.r * offset.r.transpose()).isApprox(M3D::Identity(), 1e-12));
+    EXPECT_LT(rotationAngle(offset.r, truth.r), 1e-9);
+    EXPECT_TRUE(offset.t.isApprox(truth.t, 1e-12));
+  }
+}
+
+TEST(Pose3, BlendOffsetMovesAlphaOfTheWay)
+{
+  const Pose3 last{rpy(0.0, 0.0, deg(100.0)), V3D(0.0, 0.0, 0.0)};
+  const Pose3 cand{rpy(0.0, 0.0, deg(110.0)), V3D(1.0, -2.0, 0.5)};
+  const Pose3 b = blendOffset(last, cand, 0.1);
+  EXPECT_NEAR(yawOf(b.r), deg(101.0), 1e-12);
+  EXPECT_TRUE(b.t.isApprox(V3D(0.1, -0.2, 0.05), 1e-12));
+  EXPECT_TRUE(blendOffset(last, cand, 1.0).r.isApprox(cand.r, 1e-12));
+}
