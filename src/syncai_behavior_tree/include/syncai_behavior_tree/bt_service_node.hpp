@@ -30,13 +30,17 @@ public:
    * @param service_node_name BT node name
    * @param conf BT node configuration
    * @param service_name Optional service name this node creates a client for instead of from input port
+   * @param wait_at_load false: do not require the server when the tree is loaded, wait for it
+   * (up to wait_for_service_timeout) only when the node is first ticked, for a server that only
+   * a rarely taken branch needs
    */
   BtServiceNode(
     const std::string & service_node_name, const BT::NodeConfiguration & conf,
-    const std::string & service_name = "")
+    const std::string & service_name = "", bool wait_at_load = true)
   : BT::ActionNodeBase(service_node_name, conf),
     service_name_(service_name),
-    service_node_name_(service_node_name)
+    service_node_name_(service_node_name),
+    wait_at_load_(wait_at_load)
   {
     // config() is inherited from BT::TreeNode and returns this node's NodeConfiguration, i.e.
     // the conf the constructor received.
@@ -72,6 +76,10 @@ public:
 
     // Make a request for the service without parameter
     request_ = std::make_shared<typename ServiceT::Request>();
+
+    if (!wait_at_load_) {
+      return;
+    }
 
     // Make sure the server is actually there before continuing
     RCLCPP_DEBUG(
@@ -125,6 +133,13 @@ public:
   {
     // check whether request send or not
     if (!request_sent_) {
+      if (!wait_at_load_) {
+        auto status = wait_for_server();
+        if (status != BT::NodeStatus::SUCCESS) {
+          return status;
+        }
+      }
+
       // reset the flag to send the request or not,
       // allowing the user the option to set it in on_tick
       should_send_request_ = true;
@@ -150,6 +165,7 @@ public:
   void halt() override
   {
     request_sent_ = false;
+    server_wait_started_ = false;
     setStatus(BT::NodeStatus::IDLE);
   }
 
@@ -194,6 +210,13 @@ public:
   virtual void on_timeout() {}
 
   /**
+   * @brief Called once when a node built with wait_at_load = false gives up
+   * waiting for its server, just before tick() returns FAILURE. Empty by
+   * default, like on_timeout().
+   */
+  virtual void on_server_unavailable() {}
+
+  /**
    * @brief Check the future and decide the status of BT
    * @return BT::NodeStatus SUCCESS if future complete before timeout, FAILURE otherwise
    */
@@ -232,6 +255,41 @@ public:
   }
 
 protected:
+  /**
+   * @brief The tick-time wait of a node built with wait_at_load = false. Spins
+   * at most max_timeout_ per tick (RUNNING meanwhile), so the tree keeps
+   * turning while the server is discovered.
+   * @return SUCCESS once the server is up, RUNNING while waiting, FAILURE when
+   * wait_for_service_timeout_ ran out
+   */
+  BT::NodeStatus wait_for_server()
+  {
+    if (service_client_->service_is_ready()) {
+      server_wait_started_ = false;
+      return BT::NodeStatus::SUCCESS;
+    }
+    if (!server_wait_started_) {
+      server_wait_started_ = true;
+      server_wait_start_ = node_->now();
+    }
+    if (service_client_->wait_for_service(max_timeout_)) {
+      server_wait_started_ = false;
+      return BT::NodeStatus::SUCCESS;
+    }
+    auto waited =
+      (node_->now() - server_wait_start_).template to_chrono<std::chrono::milliseconds>();
+    if (waited < wait_for_service_timeout_) {
+      return BT::NodeStatus::RUNNING;
+    }
+    server_wait_started_ = false;
+    RCLCPP_ERROR(
+      node_->get_logger(),
+      "[BTServiceNode][%s] \"%s\" service server not available after waiting for %.2fs", __func__,
+      service_name_.c_str(), wait_for_service_timeout_.count() / 1000.0);
+    on_server_unavailable();
+    return BT::NodeStatus::FAILURE;
+  }
+
   /**
    * @brief Function to increment recovery count on blackboard if this node wraps a recovery
    */
@@ -292,6 +350,11 @@ protected:
 
   // Can be set in on_tick or on_wait_for_result to indicate if a request should be sent.
   bool should_send_request_;
+
+  // See the constructor's wait_at_load; the start of a tick-time wait
+  bool wait_at_load_{true};
+  bool server_wait_started_{false};
+  rclcpp::Time server_wait_start_;
 };
 }  // namespace syncai_behavior_tree
 

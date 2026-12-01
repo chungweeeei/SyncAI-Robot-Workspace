@@ -18,6 +18,10 @@ namespace syncai_behavior_tree
  * `result` 1 means the robot took the command, not that it docked: how the
  * docking goes is driver_manager's `charge_status`, which WaitForDocking
  * reads. Any other result is FAILURE; a silent server is unattributed.
+ *
+ * /CHARGE is waited for at the first tick, not at tree load: the M20's move
+ * and patrol trees hold Undock behind IsDocked, and a navigation off the
+ * charger must not need the vendor's service.
  */
 class StartChargeService : public BtServiceNode<drdds::srv::StdSrvInt32>
 {
@@ -30,6 +34,8 @@ public:
     std::shared_ptr<drdds::srv::StdSrvInt32::Response> response) override;
 
   void on_timeout() override;
+
+  void on_server_unavailable() override;
 
   static BT::PortsList providedPorts()
   {

@@ -103,6 +103,11 @@ const std::map<std::string, std::pair<uint16_t, const char *>> kStageByFailedNod
    {GoalResult::DOCK_FAILED, "Undocking failed: the robot refused the undocking command"}},
   {"WaitForUndocking",
    {GoalResult::DOCK_FAILED, "Undocking failed: the robot did not leave the charger"}},
+  // The M20's trees start with it: a goal while the robot is entering or
+  // leaving its dock, or reports a docking error, is refused.
+  {"DockStateSettled",
+   {GoalResult::DOCK_FAILED,
+    "Cannot start: the robot is docking, leaving its dock or reports a docking error"}},
 };
 
 // The planner's own reasons (2026-11): ComputePathToPose's error_code, which

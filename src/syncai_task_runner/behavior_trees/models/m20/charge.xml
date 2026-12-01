@@ -50,6 +50,8 @@
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
     <Sequence name="Charge">
+      <!-- Entering / leaving the dock, or a docking error: refuse (DOCK_FAILED) -->
+      <DockStateSettled/>
       <!-- Already on the charger: nothing to walk to (a seated robot ignores
            cmd_vel); only the battery check below -->
       <Fallback name="DockUnlessDocked">

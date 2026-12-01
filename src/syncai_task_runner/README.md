@@ -659,9 +659,19 @@ that block (`UndockIfDocked`) in front, and a goal with an empty
 `behavior_tree` resolves to them too — `selectBtFilename()` runs the default
 tree's name through the model lookup when the default is this package's own
 file. They are copies: change them with `../../move.xml` / `../../patrol.xml`.
-The shared trees cannot hold the block, since `Undock` waits for `/CHARGE` at
-tree load and the G23 has none. An undock failure is `DOCK_FAILED`
-(`Undock` / `WaitForUndocking`), also for a MOVE.
+The shared trees do not hold the block, since the G23 has no `/CHARGE`.
+`Undock` and `StartCharge` wait for `/CHARGE` when first ticked, not at tree
+load (`BtServiceNode`'s `wait_at_load = false`), so a MOVE / PATROL off the
+charger runs with the vendor's service down; on the charger, a missing
+`/CHARGE` fails after `wait_for_service_timeout` with `DOCK_FAILED` (before
+2026-12-01 it failed every M20 navigation at tree load, ABORTED with NONE).
+An undock failure is `DOCK_FAILED` (`Undock` / `WaitForUndocking`), also for
+a MOVE.
+
+Every M20 tree (`move`, `patrol`, `charge`, `undock`) starts with
+`DockStateSettled`: a goal that arrives while `charge_status` is 1 (entering
+the dock), 3 (exiting) or 4 (error) fails at once with `DOCK_FAILED`, never
+commanding a robot that is between standing free and seated.
 
 ## Gotchas
 
