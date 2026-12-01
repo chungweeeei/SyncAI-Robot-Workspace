@@ -32,6 +32,14 @@
       # value, because the M20 is about as wide; its extra length is in the
       # three footprint figures further down.
       robot_radius: 0.25
+      # Reach of the soft clearance cost past the traversable boundary: the
+      # route rides at its edge wherever the room allows, so this is how far
+      # from the wall the M20 turns a corner (robot_radius + this). The
+      # factory 0.55 put dp_1125's D -> Test_A corners 0.75 m from the inside
+      # wall, too tight for the 0.82 m body at speed (robot01, 2026-12-01);
+      # 1.0 puts them at 1.15-1.25 m for +1.8 m of 45 (offline CLI). A soft
+      # cost: a narrower corridor is centred, never closed. Build-time.
+      clearance_cost_radius: 1.0
       # Free voxels needed above a surface for the body: the shell's top is
       # 0.64-0.68 m up (0.085 above base_link, which stands 0.55-0.59 above
       # the ground), so 7 cells would leave 2-6 cm and 8 leave 12-16. Also the
