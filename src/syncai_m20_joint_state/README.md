@@ -27,8 +27,9 @@ robot_state_publisher → /tf: <robot_id>/base_link → <robot_id>/{fl,fr,hl,hr}
 |---|---|---|
 | `joints_topic` | `/JOINTS_DATA_10HZ` | the vendor's 10 Hz copy of `/JOINTS_DATA` (the same message from the same writer at ~190 Hz, and the default until 2026-11-24). See "Which topic" |
 | `publish_rate` | `20.0` | publications per second at most, 0 = one per reading. A cap for a fast `joints_topic` only — the default 10 Hz topic is under it, so every reading is published. `/JOINTS_DATA` arrives at ~190 Hz, and `robot_state_publisher` turns at most its `publish_frequency` (default 20 Hz) of them into `/tf`; raise the two together. It was 50 until 2026-11-24, when robot01 showed 44 Hz of `joint_states` in and ~15–20 Hz of `/tf` out |
+| `reading_timeout` | `5.0` | seconds without a reading of `joints_topic` before the node exits (code 1) for `bringup.launch.py`'s `respawn` (2 s delay) to start it again; 0 = never. See "The reading watchdog" |
 
-Both are read-only. There is no params file: nothing else is a choice, and the
+All three are read-only. There is no params file: nothing else is a choice, and the
 conversion tables are the vendor's (below), not ours to tune.
 
 ### Which topic
@@ -51,6 +52,26 @@ A consumer that needs the legs faster (anything estimating or controlling
 from them) sets `joints_topic` back to `/JOINTS_DATA` — `bringup.launch.py`
 passes this node no parameters today, so that is a `parameters=` there — and
 `publish_rate` then caps it again.
+
+### The reading watchdog
+
+Now and then a started node never receives a reading: its subscription is
+listed beside the vendor's writer, but no sample arrives and nothing is
+logged, so `joint_states` and `motor_states_low_rate` stay silent for the
+whole session (robot01, 2026-12-01: 2 of 13 bringups). A second process
+started beside it receives the topic within a second, so the cure is a new
+DDS participant rather than a new reader in the same one; why the first one
+never matched is not known.
+
+So a 1 Hz timer checks the time since the last reading (steady clock; a
+reading the `publish_rate` cap drops still counts), and past
+`reading_timeout` the node logs an ERROR saying whether it had ever had a
+reading and exits for the launch file to respawn it. The same holds when the
+vendor's stack stops publishing: then the node restarts about every 7 s
+(timeout + `respawn_delay`), one ERROR each time, until the readings return.
+The first reading after a restart fixes the start-up correction again, as at
+every boot. `reading_timeout` and the launch's `respawn` go together: the
+timeout without the respawn leaves the robot without leg TF for good.
 
 ## The conversion
 

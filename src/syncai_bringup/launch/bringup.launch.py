@@ -642,6 +642,11 @@ def launch_setup(context, *args, **kwargs):
                 executable=executable,
                 namespace=robot_id,
                 output="screen",
+                # The node exits when no reading has come for its reading_timeout
+                # (a subscription that never matched the vendor's writer); a new
+                # process matches.
+                respawn=True,
+                respawn_delay=2.0,
             )
         )
 
