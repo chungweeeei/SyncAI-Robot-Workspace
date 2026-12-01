@@ -41,10 +41,20 @@ struct Bridge {
     /// Minimum time between two publications, ns; 0 = every reading
     min_period_ns: i64,
     last_publish_ns: Option<i64>,
+    topic: Arc<str>,
+    /// The watchdog's; None = off
+    reading_timeout: Option<std::time::Duration>,
+    /// Steady time, so a clock jump never fires the watchdog
+    last_reading: std::time::Instant,
+    got_reading: bool,
 }
 
 impl Bridge {
     fn on_reading(&mut self, msg: JointsData) {
+        // Before the rate cap: a reading dropped there still shows the subscription is matched
+        self.last_reading = std::time::Instant::now();
+        self.got_reading = true;
+
         let now_ns = self.clock.now().nsec;
         if let Some(last) = self.last_publish_ns {
             if now_ns - last < self.min_period_ns {
@@ -137,6 +147,34 @@ impl Bridge {
     }
 }
 
+impl Bridge {
+    /// Ends the process for the launch file's `respawn` once no reading has come for
+    /// `reading_timeout`. A process whose subscription never matched the vendor's writer stays
+    /// that way, and a new one (a new DDS participant) matches; a new reader in this one may not.
+    fn check_reading(&self) {
+        let Some(timeout) = self.reading_timeout else {
+            return;
+        };
+        let silent = self.last_reading.elapsed();
+        if silent <= timeout {
+            return;
+        }
+        let since = if self.got_reading {
+            "the last reading"
+        } else {
+            "start"
+        };
+        log_error!(
+            &self.logger,
+            "no JointsData on {} for {:.1} s since {since}; exiting so the launch file can \
+             respawn the node",
+            self.topic,
+            silent.as_secs_f64()
+        );
+        std::process::exit(1);
+    }
+}
+
 /// MotorState.temperature is an int8: rounded and clamped, and a non-finite reading as 0.
 fn celsius_i8(t: f32) -> i8 {
     if t.is_finite() {
@@ -187,10 +225,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .description("joint_states publications per second at most; 0 = one per reading")
         .read_only()?;
+    let reading_timeout: ReadOnlyParameter<f64> = node
+        .declare_parameter("reading_timeout")
+        // 50 readings of the 10 Hz topic. Exiting relies on bringup.launch.py's respawn:
+        // change the two together.
+        .default(5.0)
+        .range(ParameterRange {
+            lower: Some(0.0),
+            upper: None,
+            step: None,
+        })
+        .description("seconds without a reading before the node exits for respawn; 0 = never")
+        .read_only()?;
 
     let rate = rate.get();
     let min_period_ns = if rate > 0.0 { (1e9 / rate) as i64 } else { 0 };
     let topic = input.get();
+    let reading_timeout = reading_timeout.get();
+    let reading_timeout =
+        (reading_timeout > 0.0).then(|| std::time::Duration::from_secs_f64(reading_timeout));
 
     let bridge = Bridge {
         // Reliable: robot_state_publisher's subscription matches it whatever its own QoS
@@ -203,6 +256,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         calibration: None,
         min_period_ns,
         last_publish_ns: None,
+        topic: topic.clone(),
+        reading_timeout,
+        last_reading: std::time::Instant::now(),
+        got_reading: false,
     };
     let worker = node.create_worker(bridge);
     // Best effort, keep last: matches the vendor's reliable / transient-local writer, and a
@@ -211,10 +268,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (&*topic).sensor_data_qos(),
         |bridge: &mut Bridge, msg: JointsData| bridge.on_reading(msg),
     )?;
+    let _watchdog = worker
+        .create_timer_repeating(std::time::Duration::from_secs(1), |bridge: &mut Bridge| {
+            bridge.check_reading()
+        })?;
     log_info!(
         node.logger(),
-        "{topic} -> joint_states + motor_states_low_rate at <= {rate} Hz ({} joints)",
-        JOINT_COUNT
+        "{topic} -> joint_states + motor_states_low_rate at <= {rate} Hz ({} joints), \
+         reading watchdog {}",
+        JOINT_COUNT,
+        reading_timeout.map_or("off".to_string(), |t| format!("{:.1} s", t.as_secs_f64()))
     );
 
     executor.spin(SpinOptions::default()).first_error()?;
