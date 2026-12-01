@@ -14,8 +14,7 @@ constexpr int32_t kAccepted = 1;
 
 StartChargeService::StartChargeService(
   const std::string & service_node_name, const BT::NodeConfiguration & conf)
-: BtServiceNode<drdds::srv::StdSrvInt32>(
-    service_node_name, conf, "/CHARGE", /*wait_at_load=*/false)
+: BtServiceNode<drdds::srv::StdSrvInt32>(service_node_name, conf, "/CHARGE", /*wait_at_load=*/false)
 {
 }
 
