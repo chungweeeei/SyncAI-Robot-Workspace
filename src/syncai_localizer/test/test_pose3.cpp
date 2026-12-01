@@ -113,8 +113,8 @@ TEST(Pose3, M4FRoundTripKeepsThePoseToFloatPrecision)
 // off within minutes. Ideal registrations, 300 rounds: the offset must stay on SO(3) and put.
 TEST(Pose3, BlendOffsetStaysOnSO3WhenRepeatedWhileParked)
 {
-  for (const double yaw_deg : {-180.0, -150.0, -115.0, -105.0, -90.0, 0.0, 30.0, 90.0, 105.0,
-                               106.0, 115.0, 170.0}) {
+  for (const double yaw_deg :
+       {-180.0, -150.0, -115.0, -105.0, -90.0, 0.0, 30.0, 90.0, 105.0, 106.0, 115.0, 170.0}) {
     const Pose3 truth{rpy(deg(0.9), deg(-2.0), deg(yaw_deg)), V3D(5.2, -3.6, 5.4)};
     Pose3 offset = truth;
     offset.r *= 1.0 + 1e-9;  // the float round trip's skew
