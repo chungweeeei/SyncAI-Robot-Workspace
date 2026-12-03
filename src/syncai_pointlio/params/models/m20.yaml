@@ -111,3 +111,9 @@
     # leaves 1, every point the relay sends (~14-24 k a scan). FIRST GUESS:
     # watch the backlog WARN while mapping.
     dense_filter_num: 1
+
+    # Override of a shared key: the local map forgets a voxel no scan has
+    # landed in for 30 min, so that a layer written during a pose slip does
+    # not stay beside the true one (README, "The local map"). FIRST GUESS:
+    # three of the 10 min laps of the 2026-12-02 night run; not replayed.
+    map_forget_after: 1800.0

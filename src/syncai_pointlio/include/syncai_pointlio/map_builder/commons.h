@@ -35,6 +35,9 @@ struct Config
   double map_grid_resolution = 2.0;
   int map_capacity = 1000000;
   int map_nearby = 6;
+  // Seconds a map voxel may go without a scan point landing in it before its point is dropped
+  // (IVoxMap::forgetUnseen); 0 = never.
+  double map_forget_after = 0.0;
 
   // Point-LIO output model: omg/acc are random-walk states, these drive them.
   double gyr_cov_output = 1000.0;

@@ -311,6 +311,24 @@ of the ikd-tree the port came with:
   1 000 000 it is a memory bound and drops nothing on any site this robot
   patrols. A capacity that forgets has to be sized off the health line's
   `map … grids`, and replayed, before it goes on a robot.
+- **Forgetting what is no longer seen** (`map_forget_after`, seconds; 0 =
+  off, the factory value; the M20's is 1800). Every point offered to the map
+  stamps its voxel with the scan's time, the refused ones too, and a few times
+  per `map_forget_after` the map drops the points of voxels no scan has landed
+  in for that long (`IVoxMap::forgetUnseen`). A surface the scans keep
+  hitting keeps its first point, so nothing changes where the pose is good.
+  It is there for the night of 2026-12-02 (robot01, an M20, one 10 min lap of
+  a 47 m route): 12 h steady at 244 k points, then one slip while turning in
+  place wrote a second layer beside the first, every later scan matched a mix
+  of the two and wrote more — 964 k points 5 h later, walking eff 86 → 72 %,
+  and then a run-away with `near` at 100 %, because any pose matched
+  something. Nothing removed a layer the scans had stopped agreeing with.
+  The cost: a place not seen for `map_forget_after` is rebuilt from the pose
+  the robot comes back with, so there Point-LIO's drift is held only by the
+  localizer, which leaves a corridor's along-axis to Point-LIO — keep the
+  value well over the patrol's period. The sweep visits every point of the
+  map (watch `cost … max`). **Not replayed, and not run overnight**; what
+  made the pose slip is not known either.
 - **Where it differs from upstream.** Checked against the branch's code
   (the grid map came in `d4919a8`, 2024-01-18; its map code last changed in
   `97b0042`, 2025-02-20 — the 2026-06-13 commits are README only).
@@ -462,7 +480,7 @@ lio health: 10 scans in 1.0 s | pts 412 near 93% eff 81% (min 74%) res 1.21 cm |
 | `std p` / `r` | Position / attitude 1σ from the covariance | Shrinking while `res` grows: an over-confident filter discounting its scans |
 | `\|ba\|`, `\|bg\|`, `\|g\|` | Bias and gravity estimate norms | Biases walking off. `\|g\|` is 9.810 at `gravity_init_cov` 0 (see "Gravity and the accelerometer's clip"); it drifted when it was estimated |
 | `cost` | `timerCB` per processed scan, mean / max, against the lidar's 100 ms | See "Falling behind" |
-| `map … grids … pts evicted … refused …` | The local map's grids and points, the grids its LRU has dropped and the points it turned away because their voxel already held one, both since the last `reset` (see "The local map"); last on the line, so a parser of the earlier fields keeps their positions (`refused` came after `evicted`) | `pts` still growing on a route already driven: the scans are landing in voxels the earlier laps left empty — a pose off the surfaces it mapped. `refused` climbs by roughly the scan's points every scan once a place is mapped |
+| `map … grids … pts evicted … refused … forgotten …` | The local map's grids and points, the grids its LRU has dropped, the points it turned away because their voxel already held one and the points `map_forget_after` dropped unseen, all since the last `reset` (see "The local map"); last on the line, so a parser of the earlier fields keeps their positions (`refused` came after `evicted`, `forgotten` after `refused`) | `pts` still growing on a route already driven: the scans are landing in voxels the earlier laps left empty — a pose off the surfaces it mapped. `refused` climbs by roughly the scan's points every scan once a place is mapped |
 | `merge wait … max … ms` | With a scan merger (`lidar_time_field`) only, after `map`: per scan, how far the newest point seen was past the scan's end when it went to the filter (point time), mean / largest — how much older the odometry is for waiting on a late lidar | Near `lidar_merge_holdback` + a sweep for long: one lidar a sweep behind, or the lidars not told apart (`lidar_source_field`). Near a sweep (~100 ms) with both lidars in every message: the sweeps end just short of the grid line -- raise `lidar_merge_end_tolerance` |
 
 The line is a **WARN** with every reason that holds appended after ` -- `
@@ -513,7 +531,7 @@ Three rules hold for every parameter since 2026-11-29:
   under 1, `near_search_num` under 3, `lidar_min_range` not under
   `lidar_max_range`, `imu_acc_scale` / `satu_*` / the measurement covariances /
   `map_resolution` / `map_grid_resolution` not above 0, a negative
-  `gravity_init_cov`, a `map_nearby` that is not 0 / 6 / 18 / 26, `t_il` /
+  `gravity_init_cov` or `map_forget_after`, a `map_nearby` that is not 0 / 6 / 18 / 26, `t_il` /
   `r_il` of the wrong length, and an `r_il` that is not a rotation
   (`|RᵀR − I|` under 1e-4, determinant positive — a slipped digit in nine
   hand-typed values). Until then some of these were replaced by a fallback
@@ -566,6 +584,7 @@ effective with a 1.4 cm residual, `|a|` 9.8, `lio_odom` at 10 Hz drifting under
 | `lidar_min_range` / `lidar_max_range` | `0.5` (`g23.yaml`) / `30.0` | | metres |
 | `scan_resolution` / `map_resolution` | `0.25` / `0.2` | | Voxel sizes: the scan's downsampling, and the local map's one-point-per-voxel. The scan is coarser than fastlio2's 0.15 because every point group costs an EKF update; keep headroom on the Jetson. The map's is finer than the scan's so that scans from different poses fill it in (see "The local map" for why 0.2 and not the port's 0.3). |
 | `map_grid_resolution` / `map_capacity` / `map_nearby` | `2.0` / `1000000` / `6` | | The local map (see "The local map"): grid edge (m), LRU capacity (grids), search neighbourhood (`0` / `6` / `18` / `26`). Upstream Point-LIO's values. Out-of-range values log an ERROR and fall back to these. **Write the resolution as a float.** |
+| `map_forget_after` | `0.0` (M20: `1800.0`) | s | Seconds a voxel of the local map may go without a scan point landing in it before its point is dropped (see "The local map"); `0.0` = never. Keep it well over the patrol's period. |
 | `gyr_cov_output` / `acc_cov_output` | `1000.0` / `500.0` | | Process noise driving the omg / acc random-walk states. At 1000 the output model tracks the raw gyro almost instantly, which is why the bridge's yaw rate is not the bias-free estimate it looks like. |
 | `b_gyr_cov` / `b_acc_cov` | `0.0001` | | Bias random walk |
 | `imu_meas_omg_cov` / `imu_meas_acc_cov` | `0.1` | | IMU-as-measurement noise |

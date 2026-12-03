@@ -326,6 +326,74 @@ TEST(IVoxMap, AnEvictedGridFreesItsVoxels)
   EXPECT_EQ(map.numEvicted(), 2u);
 }
 
+// A voxel no point was offered to for longer than max_age loses its point,
+// and a grid left empty goes with it; a newer voxel stays.
+TEST(IVoxMap, ForgetsVoxelsNotSeenForMaxAge)
+{
+  IVoxMap map(1.0, kVoxel, 100, 6);
+  map.addPoints({makePoint(0.50f, 0.50f, 0.50f), makePoint(1.50f, 0.50f, 0.50f)}, 10.0);
+  map.addPoints({makePoint(0.95f, 0.50f, 0.50f)}, 50.0);  // the first grid, another voxel
+  ASSERT_EQ(map.numGrids(), 2u);
+  ASSERT_EQ(map.numPoints(), 3u);
+
+  map.forgetUnseen(60.0, 0.0);    // off
+  map.forgetUnseen(60.0, 100.0);  // nothing that old
+  EXPECT_EQ(map.numPoints(), 3u);
+  EXPECT_EQ(map.numForgotten(), 0u);
+
+  map.forgetUnseen(60.0, 30.0);  // the two stamped 10.0 go
+  EXPECT_EQ(map.numPoints(), 1u);
+  EXPECT_EQ(map.numForgotten(), 2u);
+  EXPECT_EQ(map.numGrids(), 1u);
+  EXPECT_EQ(map.numEvicted(), 0u);
+
+  PointVec nearest;
+  std::vector<float> distances;
+  map.nearestSearch(makePoint(0.50f, 0.50f, 0.50f), 5, 5.0, nearest, distances);
+  ASSERT_EQ(nearest.size(), 1u);
+  EXPECT_FLOAT_EQ(nearest[0].x, 0.95f);
+}
+
+// A refused point still counts as seeing its voxel: a surface the scans keep
+// hitting is never forgotten, and keeps its first point.
+TEST(IVoxMap, ARefusedPointKeepsItsVoxelFromBeingForgotten)
+{
+  IVoxMap map(1.0, kVoxel, 100, 6);
+  map.addPoints({makePoint(0.50f, 0.50f, 0.50f)}, 0.0);
+  for (double t = 10.0; t <= 100.0; t += 10.0) {
+    map.addPoints({makePoint(0.55f, 0.50f, 0.50f)}, t);  // the same voxel, refused
+    map.forgetUnseen(t, 30.0);
+  }
+  EXPECT_EQ(map.numForgotten(), 0u);
+  ASSERT_EQ(map.numPoints(), 1u);
+
+  PointVec nearest;
+  std::vector<float> distances;
+  map.nearestSearch(makePoint(0.50f, 0.50f, 0.50f), 1, 5.0, nearest, distances);
+  ASSERT_EQ(nearest.size(), 1u);
+  EXPECT_FLOAT_EQ(nearest[0].x, 0.50f);
+}
+
+// A forgotten voxel is free again: the next point offered there is taken.
+TEST(IVoxMap, AForgottenVoxelTakesANewPoint)
+{
+  IVoxMap map(1.0, kVoxel, 100, 6);
+  map.addPoints({makePoint(0.50f, 0.50f, 0.50f)}, 0.0);
+  map.forgetUnseen(100.0, 30.0);
+  ASSERT_EQ(map.numPoints(), 0u);
+  ASSERT_EQ(map.numGrids(), 0u);
+
+  map.addPoints({makePoint(0.55f, 0.50f, 0.50f)}, 100.0);
+  EXPECT_EQ(map.numRefused(), 0u);
+  ASSERT_EQ(map.numPoints(), 1u);
+
+  PointVec nearest;
+  std::vector<float> distances;
+  map.nearestSearch(makePoint(0.50f, 0.50f, 0.50f), 1, 5.0, nearest, distances);
+  ASSERT_EQ(nearest.size(), 1u);
+  EXPECT_FLOAT_EQ(nearest[0].x, 0.55f);
+}
+
 // Stress: one wall seen in 300 scans of 600 points, with 2 cm range noise and
 // a few millimetres of pose jitter, straddling a voxel boundary so the noise
 // splits it over two layers. The map holds exactly one point per voxel the
