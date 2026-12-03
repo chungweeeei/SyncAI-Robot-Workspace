@@ -45,11 +45,13 @@ public:
   LidarProcessor(const Config & config, std::shared_ptr<PointEKF> kf);
 
   // Offer the last scan's points, in the world frame, to the map, which keeps
-  // the first point in each voxel and refuses the rest.
-  void incrCloudMap();
+  // the first point in each voxel and refuses the rest; `stamp` is the
+  // scan's end time. With map_forget_after > 0 it also drops, a few times
+  // per that period, what no scan has landed on for that long.
+  void incrCloudMap(double stamp);
 
   // Seed the map with the first scan, under the same rule.
-  void initCloudMap(PointVec & point_vec);
+  void initCloudMap(PointVec & point_vec, double stamp);
 
   // Downsample the scan, re-sort by per-point time and split it into
   // same-timestamp groups (Point-LIO "time compressing").
@@ -72,6 +74,7 @@ private:
   Config m_config;
   std::shared_ptr<PointEKF> m_kf;
   IVoxMap m_map;
+  double m_last_forget_time = 0.0;
   CloudType::Ptr m_cloud_down_lidar;
   CloudType::Ptr m_cloud_down_world;
   // One byte per point, NOT std::vector<bool>: updateChunk writes these

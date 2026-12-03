@@ -61,11 +61,14 @@ IVoxMap::Key IVoxMap::voxelOf(const PointType & p) const
     static_cast<int>(std::floor(p.z * m_inv_voxel_resolution)));
 }
 
-void IVoxMap::addPoints(const PointVec & points)
+void IVoxMap::addPoints(const PointVec & points, double stamp)
 {
   for (const PointType & p : points) {
-    // A voxel that already holds a point keeps it: first-wins.
-    if (!m_occupied_voxels.insert(voxelOf(p)).second) {
+    // A voxel that already holds a point keeps it: first-wins. The refusal
+    // still stamps the voxel as seen, which keeps it from forgetUnseen().
+    const auto voxel = m_occupied_voxels.try_emplace(voxelOf(p), stamp);
+    if (!voxel.second) {
+      voxel.first->second = stamp;
       ++m_num_refused;
       continue;
     }
@@ -90,6 +93,34 @@ void IVoxMap::addPoints(const PointVec & points)
     m_grids.erase(oldest.key);
     m_lru.pop_back();
     ++m_num_evicted;
+  }
+}
+
+void IVoxMap::forgetUnseen(double now, double max_age)
+{
+  if (max_age <= 0.0) return;
+  const double horizon = now - max_age;
+  for (auto grid = m_lru.begin(); grid != m_lru.end();) {
+    PointVec & points = grid->points;
+    auto keep = points.begin();
+    for (const PointType & q : points) {
+      const auto voxel = m_occupied_voxels.find(voxelOf(q));
+      if (voxel != m_occupied_voxels.end() && voxel->second < horizon) {
+        m_occupied_voxels.erase(voxel);
+        continue;
+      }
+      *keep++ = q;
+    }
+    const std::size_t dropped = static_cast<std::size_t>(points.end() - keep);
+    points.erase(keep, points.end());
+    m_num_points -= dropped;
+    m_num_forgotten += dropped;
+    if (points.empty()) {
+      m_grids.erase(grid->key);
+      grid = m_lru.erase(grid);
+    } else {
+      ++grid;
+    }
   }
 }
 

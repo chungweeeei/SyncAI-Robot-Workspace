@@ -25,6 +25,7 @@ constexpr int kMinParallelChunk = 64;
 // nothing farther can be part of a plane the update uses, and the search's acceptance radius
 // starts that small. It searched 5 m, because the voxel test once read the farther candidates.
 constexpr double kMaxNeighbourSqDist = 5.0;
+constexpr double kForgetSweepsPerAge = 10.0;
 }  // namespace
 
 LidarProcessor::LidarProcessor(const Config & config, std::shared_ptr<PointEKF> kf)
@@ -46,7 +47,7 @@ LidarProcessor::LidarProcessor(const Config & config, std::shared_ptr<PointEKF> 
   }
 }
 
-void LidarProcessor::incrCloudMap()
+void LidarProcessor::incrCloudMap(double stamp)
 {
   if (m_cloud_down_lidar->empty()) return;
 
@@ -57,13 +58,22 @@ void LidarProcessor::incrCloudMap()
   const int size = static_cast<int>(m_cloud_down_lidar->size());
   const PointVec scan_world(
     m_cloud_down_world->points.begin(), m_cloud_down_world->points.begin() + size);
-  m_map.addPoints(scan_world);
+  m_map.addPoints(scan_world, stamp);
+
+  // The sweep visits every point of the map, so it runs kForgetSweepsPerAge times per
+  // map_forget_after and not every scan. A lidar clock that stepped back starts the wait over.
+  if (m_config.map_forget_after <= 0.0) return;
+  if (stamp < m_last_forget_time) m_last_forget_time = stamp;
+  if (stamp - m_last_forget_time < m_config.map_forget_after / kForgetSweepsPerAge) return;
+  m_last_forget_time = stamp;
+  m_map.forgetUnseen(stamp, m_config.map_forget_after);
 }
 
-void LidarProcessor::initCloudMap(PointVec & point_vec)
+void LidarProcessor::initCloudMap(PointVec & point_vec, double stamp)
 {
   // The whole first scan, through the same one-point-per-voxel rule as every later one.
-  m_map.addPoints(point_vec);
+  m_map.addPoints(point_vec, stamp);
+  m_last_forget_time = stamp;
 }
 
 void LidarProcessor::preprocess(SyncPackage & package, Vec<PointGroup> & groups)

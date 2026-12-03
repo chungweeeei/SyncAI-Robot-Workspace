@@ -120,6 +120,16 @@
     map_grid_resolution: 2.0
     map_capacity: 1000000
     map_nearby: 6
+    # Seconds a voxel of the local map may go without a scan point landing in
+    # it before its point is dropped; 0.0 = never (upstream). What the scans
+    # keep hitting stays as it is; what they stopped agreeing with -- a layer
+    # written during a pose slip, a person who left -- goes. Keep it well over
+    # the patrol's period: a place not seen for this long is rebuilt from the
+    # pose the robot returns with, so Point-LIO's drift is no longer pulled
+    # back by its own map there, only by the localizer (which leaves a
+    # corridor's along-axis to Point-LIO). The health line's `forgotten`
+    # counts the points dropped.
+    map_forget_after: 0.0
 
     # process noise driving the omg/acc random-walk states
     gyr_cov_output: 1000.0

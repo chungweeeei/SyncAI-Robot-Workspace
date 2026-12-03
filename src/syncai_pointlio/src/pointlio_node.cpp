@@ -249,6 +249,8 @@ void PointLIONode::loadParameters()
     declare("map_grid_resolution", m_builder_config.map_grid_resolution);
   m_builder_config.map_capacity = declare("map_capacity", m_builder_config.map_capacity);
   m_builder_config.map_nearby = declare("map_nearby", m_builder_config.map_nearby);
+  m_builder_config.map_forget_after =
+    declare("map_forget_after", m_builder_config.map_forget_after);
 
   // Point-LIO output model
   m_builder_config.gyr_cov_output = declare("gyr_cov_output", m_builder_config.gyr_cov_output);
@@ -401,6 +403,9 @@ void PointLIONode::validateConfig() const
   require(
     c.map_nearby == 0 || c.map_nearby == 6 || c.map_nearby == 18 || c.map_nearby == 26,
     "map_nearby " + std::to_string(c.map_nearby) + " must be 0, 6, 18 or 26");
+  require(
+    c.map_forget_after >= 0.0,
+    "map_forget_after " + num(c.map_forget_after) + " must be >= 0 s (0 = never forget)");
 
   // The extrinsic. A matrix that is not a rotation scales or shears every
   // point before it is matched, and the filter would only show it as a
@@ -993,9 +998,10 @@ void PointLIONode::reportHealth()
   //  with a match / all | IMU samples, saturated samples, largest |axis| |
   //  speed now and the window's max | position / attitude 1-sigma | bias and
   //  gravity norms | timerCB cost per scan | the local map's grids, points,
-  //  the grids its LRU has dropped and the points it refused because their
-  //  voxel was taken, both since the last reset (last, so a parser of the
-  //  older lines keeps its field positions; refused came after evicted) |
+  //  the grids its LRU has dropped, the points it refused because their
+  //  voxel was taken and the points it forgot unseen, all since the last
+  //  reset (last, so a parser of the older lines keeps its field positions;
+  //  refused came after evicted, forgotten after refused) |
   //  with a scan merger, its mean and longest wait (appended below).
   const double scans = w.scans;
   char line[512];
@@ -1004,12 +1010,12 @@ void PointLIONode::reportHealth()
     "lio health: %d scans in %.1f s | pts %.0f near %.0f%% eff %.0f%% (min %.0f%%) res %.2f cm | "
     "chunks %d/%d | imu %d sat acc %d gyro %d max |a| %.1f |w| %.2f | v %.2f max %.2f m/s | "
     "std p %.2f cm r %.3f deg | |ba| %.3f |bg| %.4f |g| %.3f | cost %.1f max %.1f ms | "
-    "map %zu grids %zu pts evicted %zu refused %zu",
+    "map %zu grids %zu pts evicted %zu refused %zu forgotten %zu",
     w.scans, window, w.points / scans, near_pct, eff_pct, 100.0 * w.effective_ratio_min, res_cm,
     w.chunks_updated, w.chunks, w.imu_samples, w.acc_saturated, w.gyro_saturated, w.acc_abs_max,
     w.gyro_abs_max, x.v.norm(), w.speed_max, std_p_cm, std_r_deg, x.ba.norm(), x.bg.norm(),
     x.g.norm(), w.cost_ms_sum / scans, w.cost_ms_max, map.numGrids(), map.numPoints(),
-    map.numEvicted(), map.numRefused());
+    map.numEvicted(), map.numRefused(), map.numForgotten());
   // The scan merger's wait, last for the same reason: how far the newest
   // point was past each scan's end when it went to the filter, in point time
   // -- how much older the odometry is for waiting on a late lidar.

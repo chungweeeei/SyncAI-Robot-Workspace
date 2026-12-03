@@ -65,7 +65,7 @@ void MapBuilder::process(SyncPackage & package)
       transformCloud(package.cloud, m_lidar_processor.r_wl(), m_lidar_processor.t_wl());
 
     // This first point cloud becomes the seed of the map
-    m_lidar_processor.initCloudMap(cloud_world->points);
+    m_lidar_processor.initCloudMap(cloud_world->points, package.cloud_end_time);
 
     // Switch to the normal mapping state
     m_status = BuilderStatus::MAPPING;
@@ -113,7 +113,7 @@ void MapBuilder::process(SyncPackage & package)
 
   // Each map_resolution voxel keeps the first point that landed in it, which the map enforces.
   // Done incrementally: the map is not rebuilt, only the incoming points are judged for insertion
-  m_lidar_processor.incrCloudMap();
+  m_lidar_processor.incrCloudMap(package.cloud_end_time);
 }
 
 CloudType::Ptr MapBuilder::deskewToEndBody(

@@ -3,7 +3,6 @@
 #include <cstddef>
 #include <list>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "syncai_pointlio/map_builder/commons.h"
@@ -24,6 +23,12 @@
 //    count as use: it runs on MP_PROC_NUM OpenMP threads and must not write.
 //    Upstream's capacity (1 000 000 grids of 2 m) is a memory bound, not a
 //    forgetting horizon: no site this robot patrols comes near it.
+//  - Forgetting is by time unseen, and ours, not upstream's. Every point
+//    offered stamps its voxel, the refused ones too, and forgetUnseen() drops
+//    the points of voxels no scan has landed in for max_age. A surface the
+//    scans keep hitting keeps its first point; what goes is what they stopped
+//    agreeing with. Without it a layer written during one pose slip stays
+//    beside the true one and every later scan matches a mix of the two.
 //  - Each `voxel_resolution` voxel (map_resolution, 0.2 m) holds at most one
 //    point, the first that landed in it (upstream's first-wins), and the map
 //    enforces that itself from a set of the voxels it holds a point in -- one
@@ -39,7 +44,8 @@
 //    each voxel's centre. Kept over every scan ever inserted, that point is
 //    an extreme and walks off the surface over a night of laps; do not bring
 //    it back. First-wins cannot drift that way. Its cost: whatever the first
-//    look got wrong, a person standing there included, stays until a reset.
+//    look got wrong, a person standing there included, stays until a reset
+//    or until forgetUnseen() drops it.
 class IVoxMap
 {
 public:
@@ -47,8 +53,14 @@ public:
 
   // Insert each point whose voxel holds none yet into its grid, refusing the
   // rest, moving every grid inserted into to the front of the LRU order; then
-  // drop the oldest grids beyond capacity, freeing their voxels.
-  void addPoints(const PointVec & points);
+  // drop the oldest grids beyond capacity, freeing their voxels. `stamp` (the
+  // scan's time, s) is written to the voxel of every point offered.
+  void addPoints(const PointVec & points, double stamp = 0.0);
+
+  // Drop every point whose voxel was last offered a point more than max_age
+  // before `now`, and the grids left empty. max_age <= 0 does nothing. Visits
+  // every point of the map: call it now and then, not every scan.
+  void forgetUnseen(double now, double max_age);
 
   // Up to k points nearest to `point` among the nearby grids, no farther
   // than max_range, in ascending distance; distances holds their squared
@@ -64,6 +76,8 @@ public:
   std::size_t numEvicted() const { return m_num_evicted; }
   // Points refused since construction because their voxel already held one.
   std::size_t numRefused() const { return m_num_refused; }
+  // Points dropped by forgetUnseen() since construction.
+  std::size_t numForgotten() const { return m_num_forgotten; }
 
 private:
   using Key = Eigen::Vector3i;
@@ -88,9 +102,11 @@ private:
   // Front = most recently inserted into.
   GridList m_lru;
   std::unordered_map<Key, GridList::iterator, KeyHash> m_grids;
-  // Every voxel some grid holds a point in.
-  std::unordered_set<Key, KeyHash> m_occupied_voxels;
+  // Every voxel some grid holds a point in, with the stamp of the last
+  // point offered to it.
+  std::unordered_map<Key, double, KeyHash> m_occupied_voxels;
   std::size_t m_num_points = 0;
   std::size_t m_num_evicted = 0;
   std::size_t m_num_refused = 0;
+  std::size_t m_num_forgotten = 0;
 };
