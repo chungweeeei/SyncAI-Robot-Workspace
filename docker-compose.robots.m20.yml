@@ -1,0 +1,6 @@
+# The M20's layer over docker-compose.robots.yml (SYNCAI_ROBOT_MODEL=m20 in
+# .env): nothing to add. Its cameras, lidars and speaker belong to the vendor's
+# computers, not this container, so it passes no devices (the G23's
+# /dev/syncai/camera* would fail `compose up` here).
+services:
+  robot01: {}

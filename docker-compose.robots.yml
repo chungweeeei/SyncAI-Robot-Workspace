@@ -191,76 +191,9 @@ services:
       # without saving anything measurable.
       NVIDIA_VISIBLE_DEVICES: all
       NVIDIA_DRIVER_CAPABILITIES: all
-    devices:
-      # The USB cameras. Not covered by the nvidia runtime's devices.csv (that
-      # lists Tegra hardware only), so they need passing through explicitly.
-      #
-      # Passed by their udev names, not as /dev/video<N>: this Jetson carries
-      # two TechNexion cameras of DIFFERENT models (VCS-AR0234-C on usb-1,
-      # VCI-AR0144-C on usb-2 — different max resolutions, so not an
-      # interchangeable pair), each claiming two nodes (capture + UVC
-      # metadata), and which minor a port gets depends on probe order. The
-      # /dev/syncai/camera0 / camera1 symlinks from syncai_sys_manager's udev
-      # rules are keyed on the USB product IDs, so they name the same physical
-      # capture node on every boot (see volumes below). The four-node
-      # /dev/video0..3 passthrough and the CAMERA_DEV/.env override before it
-      # were both ways of chasing that numbering, and both are gone.
-      #
-      # camera0 (the AR0234) is the one in use: syncai_camera_feeder, the nav
-      # session's camera_feeder window, opens it by that name and is its only
-      # opener — the V4L2 device takes one streaming client. camera1 (the
-      # AR0144) has no consumer today; it is passed so it can be probed from
-      # in here (`v4l2-ctl -d /dev/syncai/camera1 --list-formats-ext`).
-      #
-      # Compose fails loudly at `up` if either is absent — the right failure:
-      # a camera that fell off the bus should not come up looking healthy. Drop
-      # camera1 here if a robot is ever built with one camera.
-      #
-      # This block used to explain VizionSDK's sysfs-driven discovery and
-      # bringup.launch.py's camera_device_index; both went with the
-      # vizionsdk_ros2 node in 2026-10-17, and git history has them.
-      - /dev/syncai/camera0
-      - /dev/syncai/camera1
-      # The whole ALSA device tree. The TTS speaker that justified it moved out
-      # with syncai_backend in 2026-09, and its container needs the same
-      # passthrough; this one keeps it because `aplay` here is how the speaker
-      # gets diagnosed from the container that owns the robot's hardware.
-      # /dev/snd rather than a single pcm node: the target is the USB "Jieli
-      # CD002-AUDIO" dongle, whose card number depends on probe order, and
-      # aplay also needs the matching controlC<n> next to the pcm node. Passing
-      # the directory keeps both names identical to the host's, so `aplay -l`
-      # output means the same thing inside and out.
-      - /dev/snd:/dev/snd
-    device_cgroup_rules:
-      # Passing a device pins its major:minor into the container's device cgroup.
-      # A camera that re-enumerates while the container is up (a USB reset is
-      # enough) comes back on a different minor, which the cgroup then denies
-      # even after the node is recreated. Allow the whole video4linux major so a
-      # replug only needs the node back, not a container recreate.
-      - "c 81:* rmw"
-      # Same replug rationale for the sound major: the USB speaker re-enumerates
-      # onto new minors under major 116 (ALSA) when it is unplugged.
-      - "c 116:* rmw"
-    group_add:
-      # The video nodes are root:video 0660 and the container user is uid 1000,
-      # so without the host's video group the device is present but unreadable.
-      # Overridable because the gid is per-host: `getent group video`.
-      - "${VIDEO_GID:-44}"
-      # Same again for the sound nodes (root:audio 0660): `getent group audio`.
-      - "${AUDIO_GID:-29}"
+    # devices, device_cgroup_rules, group_add and the /dev/syncai mount are the
+    # model's hardware: docker-compose.robots.<SYNCAI_ROBOT_MODEL>.yml.
     volumes:
-      # Stable device names from syncai_sys_manager's udev rules
-      # (udev/99-syncai-devices.rules, installed on the HOST — udev does not
-      # run in here): camera0/camera1 are the capture nodes keyed to the two
-      # cameras' USB product IDs (with camera_ar0234 / camera_ar0144 aliases),
-      # speaker/speaker_pcm the CD002-AUDIO dongle. Bind-mounted
-      # as a directory rather than passed as devices so udev re-creating a
-      # symlink on replug is visible in here without a container recreate, and
-      # the links resolve because the real /dev/video* and /dev/snd nodes
-      # above keep their host names. If the rules are not installed yet the
-      # mount just comes up empty (docker creates the host dir) — nothing
-      # depends on it at startup.
-      - /dev/syncai:/dev/syncai:ro
       # Size-capped tmpfs backing ROS_LOG_DIR (see x-ros-log-tmpfs).
       - *ros-log-tmpfs
       # Mount the colcon workspace (src/ lives here) into the container.

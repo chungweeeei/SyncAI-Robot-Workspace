@@ -99,9 +99,9 @@ for it; it shows as overshoot.
 
 ## Not per model yet
 
-The nav session's windows are the G23's: `camera_feeder` has no
-`/dev/syncai/camera0` to open on an M20 and respawns every 2 s, and
-`landmark_detector` idles. `charge.xml` is per model
+The session specs' `camera_feeder` and `landmark_detector` windows are
+`models: [g23]`, so an M20 runs neither, and `docker-compose.robots.m20.yml`
+passes no devices (`SYNCAI_ROBOT_MODEL=m20` in `.env`). `charge.xml` is per model
 (`syncai_task_runner/behavior_trees/models/`): the M20's (2026-11-30, not yet
 run as a tree; `/CHARGE` docked robot01 by hand) walks to 2.0 m in front of
 the dock and lets the robot dock itself (the vendor's `/CHARGE`), twice at

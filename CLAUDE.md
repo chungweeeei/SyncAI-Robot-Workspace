@@ -306,8 +306,9 @@ config/params/<robot_id>/<node>.yaml        the runtime overlay (controller / pl
 - A params file is not everything that differs between models: a behavior
   tree that drives the gait is per model under
   `syncai_task_runner/behavior_trees/models/<robot_model>/` (`charge.xml`);
-  the session specs' windows, the C++ defaults, compose's devices
-  and the out-of-tree packages' params are the G23's for every robot today —
+  the C++ defaults and the out-of-tree packages' params are the G23's for
+  every robot today (the session specs' camera windows carry `models: [g23]`,
+  compose's devices are `docker-compose.robots.<SYNCAI_ROBOT_MODEL>.yml`) —
   but `syncai_driver_manager`'s, `syncai_mapping`'s (`map_clean_min_range`,
   `map_clean_lidar_height`: 0.60 m on the M20, measured),
   `syncai_robot_state`'s (its six input topics, an empty one not subscribed, and
@@ -478,7 +479,9 @@ window in a spec and `kill_session` would kill the pane it is running in.
 The window list is **data**: `config/sessions/*.yaml` holds windows / panes /
 commands / `sleep` offsets / `multilog` names, and `NodeManager` holds the byobu
 plumbing. The schema is documented in the `NodeManager` docstring (`session`,
-`select`, `windows[{name, cwd?, panes[{cmd, sleep?, log?, enter?}]}]`). `sleep`
+`select`, `windows[{name, cwd?, models?, panes[{cmd, sleep?, log?, enter?}]}]`;
+a window with `models` runs only on those `[system] robot_model`s — the
+camera windows are `[g23]`, so an M20 runs neither). `sleep`
 is where the startup ordering lives. The nav session's windows, in order:
 `bringup` → `localization` (pointlio + localizer) → `lio_bridge` → `plan_ctrl`
 (planner + controller) → `task_runner` → `driver_manager` → `robot_state` →
@@ -698,7 +701,11 @@ something to verify or edit here.
   them up. Moving them to the backend repo is a live decision, not a cleanup:
   it means moving `./data/postgres` with them.
 - **`docker-compose.robots.yml`** — robot containers, pulled into
-  `docker-compose.yml` via `include:`. One service, `robot01` (`network_mode:
+  `docker-compose.yml` via `include:` with
+  `docker-compose.robots.<SYNCAI_ROBOT_MODEL>.yml` (`.env`, default `g23`;
+  must equal the INI's `robot_model`) laid over it: the G23's file holds the
+  devices, `device_cgroup_rules`, `group_add` and `/dev/syncai` below, the
+  M20's nothing. One service, `robot01` (`network_mode:
   host`), with **no compose profile**: a plain `docker compose up -d` starts
   infra and robot together; to start infra alone, name the four services.
   Robot containers bind-mount the host D-Bus socket (so `nmcli` reaches the

@@ -177,6 +177,7 @@ windows:
   # start_mapping.yaml carries the same window (2026-10-28), so a switch to
   # MANUAL restarts the camera rather than taking it down for the run.
   - name: camera_feeder
+    models: [g23]  # the M20 has no /dev/syncai/camera0
     panes:
       - cmd: ros2 launch syncai_camera_feeder camera_feeder.launch.py
         log: camera_feeder
@@ -192,6 +193,7 @@ windows:
   # Nav session only: charging is an AUTO-mode task, and start_mapping.yaml has
   # no use for it.
   - name: landmark_detector
+    models: [g23]  # the M20 has no /dev/syncai/camera0
     panes:
       - cmd: ros2 launch syncai_landmark_detection landmark_detector.launch.py
         log: landmark_detector

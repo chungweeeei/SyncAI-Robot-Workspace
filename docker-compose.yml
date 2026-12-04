@@ -1,5 +1,10 @@
 include:
-  - docker-compose.robots.yml
+  # The robot service, then its model's hardware (devices, groups) on top.
+  # SYNCAI_ROBOT_MODEL (.env) must equal the INI's [system] robot_model: compose
+  # makes the container before anything reads the INI. No file = compose fails.
+  - path:
+      - docker-compose.robots.yml
+      - docker-compose.robots.${SYNCAI_ROBOT_MODEL:-g23}.yml
 
 services:
   postgres:

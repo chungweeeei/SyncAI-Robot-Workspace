@@ -21,6 +21,7 @@ from launch_ros.actions import Node
 # config/system.ini.
 DEFAULT_SYSTEM_INI = os.path.expanduser("~/robot_ws/config/system.ini")
 FALLBACK_ROBOT_ID = "default_robot"
+FALLBACK_ROBOT_MODEL = "g23"
 
 logger = launch_logging.get_logger("sys_manager.launch")
 
@@ -45,6 +46,20 @@ def read_robot_id(config_path: str) -> str:
     return robot_id
 
 
+def read_robot_model(config_path: str) -> str:
+    """[system] robot_model, lower-cased; a missing key is a G23 (bringup's rule)."""
+    config = configparser.ConfigParser()
+    config.read(config_path)
+    model = config.get("system", "robot_model", fallback="").strip().lower()
+    if not model:
+        logger.warning(
+            f"No [system] robot_model in '{config_path}'; "
+            f"falling back to '{FALLBACK_ROBOT_MODEL}'"
+        )
+        return FALLBACK_ROBOT_MODEL
+    return model
+
+
 def launch_setup(context, *args, **kwargs):
     # LaunchConfiguration values only resolve inside an OpaqueFunction, and we
     # need the resolved path here to parse the INI at launch time.
@@ -56,7 +71,10 @@ def launch_setup(context, *args, **kwargs):
         executable="sys_manager_node",
         namespace=robot_id,
         output="screen",
-        parameters=[{"robot_id": robot_id}],
+        # robot_model picks the session windows a spec marks with `models:`.
+        parameters=[
+            {"robot_id": robot_id, "robot_model": read_robot_model(config_path)}
+        ],
     )
 
     return [sys_manager_node]

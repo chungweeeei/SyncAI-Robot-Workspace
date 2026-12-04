@@ -197,6 +197,7 @@ windows:
   # 2 s respawn loop, as in the nav session; `fuser -v /dev/video*` on the
   # host names the holder.
   - name: camera_feeder
+    models: [g23]  # the M20 has no /dev/syncai/camera0
     panes:
       - cmd: ros2 launch syncai_camera_feeder camera_feeder.launch.py
         log: mapping/camera_feeder

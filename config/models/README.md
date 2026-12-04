@@ -127,12 +127,13 @@ A params file cannot carry everything that differs between models. A behavior
 tree that drives one robot's gait is per model in its own way:
 `syncai_task_runner/behavior_trees/models/<robot_model>/`, with no shared copy
 (`charge.xml`). Today these
-are still the G23's for every robot: the windows of
-`config/sessions/*.yaml`, the C++ defaults behind the params, the devices in
-`docker-compose.robots.yml`, and two out-of-tree packages' own params
+are still the G23's for every robot: the C++ defaults behind the params and two out-of-tree packages' own params
 (`syncai_camera_feeder`, `syncai_landmark_detection`) — each of those repos
 takes the same `params/models/<robot_model>.yaml` layer in its package when it
-needs one.
+needs one. A session window that only one model runs says so with `models:`
+(the camera windows, `[g23]`), and the container's devices are
+`docker-compose.robots.<model>.yml`, picked by `SYNCAI_ROBOT_MODEL` in `.env`
+(set with the DDS variables below, equal to the INI's `robot_model`).
 
 Four out-of-tree packages already have it, `params/models/g23.yaml` and
 `m20.yaml` after their shared params file, refusing a model with no file as
@@ -179,6 +180,7 @@ Three `.env` variables, set together:
 The M20's:
 
 ```
+SYNCAI_ROBOT_MODEL=m20
 SYNCAI_RMW=rmw_fastrtps_cpp
 SYNCAI_DDS_CONFIG=models/m20/fastdds.xml
 SYNCAI_ROS_DOMAIN_ID=0
