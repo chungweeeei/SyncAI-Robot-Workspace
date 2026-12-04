@@ -742,3 +742,60 @@ RUN rosdep update --rosdistro humble && chmod -R a+rwX /home/syncrobotic/.ros
 RUN echo '[ -f ~/robot_ws/install/setup.bash ] && source ~/robot_ws/install/setup.bash' >> ~/.bashrc
 
 CMD ["bash"]
+
+# ---------------------------------------------------------------------------
+# dev-gpu: dev plus a GPU inference runtime, for syncai_object_detection
+# (research; docker-compose.gpu.yml runs robot01 on it). CUDA, cuDNN and
+# TensorRT come from the image: JetPack 6's container runtime injects only the
+# driver (libcuda). Versions are the host's (L4T r36.4: CUDA 12.6, cuDNN 9.3,
+# TensorRT 10.3); a host on another L4T release needs them changed together.
+# ---------------------------------------------------------------------------
+FROM dev AS dev-gpu
+USER root
+
+ARG L4T_RELEASE=r36.4
+# The L4T source is added for this one install and removed after it: left in
+# place, a later apt or rosdep here would prefer JetPack's builds of packages
+# the workspace links against (its OpenCV 4.8 over jammy's 4.5). Install only,
+# never upgrade, so every package dev already has keeps its version. libcudla
+# is named because TensorRT links it without declaring it.
+RUN curl -fsSL https://repo.download.nvidia.com/jetson/jetson-ota-public.asc \
+      -o /etc/apt/trusted.gpg.d/jetson-ota-public.asc && \
+    printf 'deb https://repo.download.nvidia.com/jetson/common %s main\ndeb https://repo.download.nvidia.com/jetson/t234 %s main\n' \
+      "${L4T_RELEASE}" "${L4T_RELEASE}" > /etc/apt/sources.list.d/nvidia-l4t.list && \
+    apt-get update && apt-get install -y --no-install-recommends \
+      cuda-cudart-12-6 \
+      libcublas-12-6 \
+      libcufft-12-6 \
+      libcudla-12-6 \
+      libcudnn9-cuda-12 \
+      libnvinfer10 \
+      libnvinfer-plugin10 \
+      libnvonnxparsers10 \
+      python3-libnvinfer \
+    && rm /etc/apt/sources.list.d/nvidia-l4t.list /etc/apt/trusted.gpg.d/jetson-ota-public.asc \
+    && rm -rf /var/lib/apt/lists/* \
+    && ldconfig
+
+# syncai_object_detection's output message; from the ROS source, after the L4T
+# one is gone.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ros-humble-vision-msgs \
+    && rm -rf /var/lib/apt/lists/*
+
+# onnxruntime with the CUDA and TensorRT providers: PyPI has no aarch64 GPU
+# build, so it is the Jetson AI Lab wheel, pinned by hash. --no-deps keeps the
+# system numpy 1.21.5 (the wheel asks >= 1.21.6, and pip would bring 2.x, which
+# the ROS Python packages here were not built for); importing it and running a
+# session need numpy alone, its other requirements are for its tools.
+ARG ORT_GPU_WHEEL=onnxruntime_gpu-1.23.0-cp310-cp310-linux_aarch64.whl
+ARG ORT_GPU_URL=https://pypi.jetson-ai-lab.io/jp6/cu126/+f/4eb/e6a8902dc7708/${ORT_GPU_WHEEL}
+ARG ORT_GPU_SHA256=4ebe6a8902dc7708434b2e1541b3fe629ebf434e16ab5537d1d6a622b42c622b
+RUN curl -fsSL -o "/tmp/${ORT_GPU_WHEEL}" "${ORT_GPU_URL}" && \
+    echo "${ORT_GPU_SHA256}  /tmp/${ORT_GPU_WHEEL}" | sha256sum -c - && \
+    pip3 install --no-cache-dir --no-deps "/tmp/${ORT_GPU_WHEEL}" && \
+    rm "/tmp/${ORT_GPU_WHEEL}"
+
+USER syncrobotic
+WORKDIR /home/syncrobotic
+CMD ["bash"]

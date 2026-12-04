@@ -1,0 +1,14 @@
+# robot01 on the dev-gpu image (Dockerfile): dev plus CUDA / cuDNN / TensorRT
+# and onnxruntime-gpu, for syncai_object_detection on the GPU (research).
+# An override of docker-compose.robots.yml, everything else as there:
+#
+#   docker compose -f docker-compose.robots.yml -f docker-compose.gpu.yml build robot01
+#   docker compose -f docker-compose.robots.yml -f docker-compose.gpu.yml up -d robot01
+#
+# A plain `docker compose up -d robot01` puts it back on dev.
+
+services:
+  robot01:
+    build:
+      target: dev-gpu
+    image: syncai-robot-gpu
