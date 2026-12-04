@@ -478,6 +478,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     python3-netifaces \
     && rm -rf /var/lib/apt/lists/*
 
+# Fast DDS as a second RMW (2026-11), for the M20: its vendor stack publishes
+# the lidar and IMU on Fast DDS, domain 0, from another computer on the robot's
+# internal LAN, and Cyclone did not get the lidar writer discovered from there
+# (the participant was found, the writer never was) while Fast DDS took both
+# topics at full rate with no setup. Which RMW a container runs is
+# SYNCAI_RMW in .env (docker-compose.robots.yml); the default stays Cyclone.
+# Here rather than in `base` (where Cyclone is) so that it does not rebuild
+# GTSAM and the Rust underlay, and not in `dev` (where it was until 2026-12)
+# because rmw_implementation loads it by name at run time: no binary links
+# it, so check_libs.sh cannot miss it -- check_runtime.sh looks for it. The
+# workspace and the underlay already carry the fastrtps type supports, since
+# ros-base installs rosidl_typesupport_fastrtps_*.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ros-humble-rmw-fastrtps-cpp \
+    && rm -rf /var/lib/apt/lists/*
+
 # What the stack shells out to, and what an operator needs in a shell in here:
 #   - byobu (tmux)      : NodeManager builds each operating mode as a byobu
 #                         session; without it switch_mode starts nothing
@@ -763,21 +779,6 @@ RUN apt-get update && apt-get install -y \
     libopencv-contrib-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Fast DDS as a second RMW (2026-11), for the M20: its vendor stack publishes
-# the lidar and IMU on Fast DDS, domain 0, from another computer on the robot's
-# internal LAN, and Cyclone did not get the lidar writer discovered from there
-# (the participant was found, the writer never was) while Fast DDS took both
-# topics at full rate with no setup. Which RMW a container runs is
-# SYNCAI_RMW in .env (docker-compose.robots.yml); the default stays Cyclone.
-# Here in `dev` rather than in `base` (where Cyclone is) so that adding it does
-# not rebuild GTSAM and the Rust underlay. Nothing is rebuilt for it: the
-# workspace and the underlay already carry the fastrtps type supports, since
-# ros-base installs rosidl_typesupport_fastrtps_*; only the RMW itself (and
-# with it the Fast DDS library) was missing.
-RUN apt-get update && apt-get install -y \
-    ros-humble-rmw-fastrtps-cpp \
-    && rm -rf /var/lib/apt/lists/*
-
 # Prebuilt Livox-SDK2 / Sophus / Ceres / Iridescence, one COPY per builder
 # stage (each stage holds only its own library under /out/usr/local). GTSAM,
 # the fifth, is already here: runtime-base copies it, headers and all.
@@ -901,6 +902,10 @@ WORKDIR /home/syncrobotic/robot_ws
 
 COPY --chown=syncrobotic:syncrobotic colcon.meta ./
 COPY --chown=syncrobotic:syncrobotic scripts/build.sh scripts/build.sh
+# build.sh runs `sparse_import.sh --markers-only`, which reads the .repos file
+# to know which of sdk_deploy's packages to build (drdds alone).
+COPY --chown=syncrobotic:syncrobotic scripts/sparse_import.sh scripts/sparse_import.sh
+COPY --chown=syncrobotic:syncrobotic third-party-sparse.repos ./
 COPY --chown=syncrobotic:syncrobotic scripts/release/check_build.sh scripts/release/check_build.sh
 COPY --chown=syncrobotic:syncrobotic src/ src/
 
@@ -918,7 +923,8 @@ RUN BUILD_SYMLINK=0 BUILD_ROSDEP=off scripts/build.sh \
 # version of the code rather than to a robot:
 #   - config/sessions/*.yaml : the windows, commands and `sleep` offsets of
 #     each operating mode. Startup order is code here (no lifecycle manager).
-#   - config/cyclonedds.xml  : the DDS configuration CYCLONEDDS_URI points at.
+#   - config/cyclonedds.xml  : the DDS configuration CYCLONEDDS_URI points at,
+#     and config/models/m20/fastdds.xml, the M20's (SYNCAI_DDS_CONFIG).
 # Everything a robot owns stays on its host and is bind-mounted over the empty
 # places made below (docker-compose.release.yml): the instance INI over
 # config/system.ini, config/state, config/params, config/calibration, map/ and
@@ -947,6 +953,9 @@ COPY --from=builder --chown=syncrobotic:syncrobotic \
     /home/syncrobotic/robot_ws/install install/
 COPY --chown=syncrobotic:syncrobotic config/sessions/ config/sessions/
 COPY --chown=syncrobotic:syncrobotic config/cyclonedds.xml config/cyclonedds.xml
+# A robot model's own DDS file, named by SYNCAI_DDS_CONFIG in the host's .env
+# (the M20's Fast DDS profile). One line per file: a COPY glob flattens paths.
+COPY --chown=syncrobotic:syncrobotic config/models/m20/fastdds.xml config/models/m20/fastdds.xml
 
 # deploy/: what the HOST needs to run this image, carried inside it so that
 # it is never a different version from it. scripts/release/save_bundle.sh
@@ -956,6 +965,9 @@ COPY --chown=syncrobotic:syncrobotic config/cyclonedds.xml config/cyclonedds.xml
 # reads this directory.
 COPY --chown=syncrobotic:syncrobotic \
     docker-compose.release.yml \
+    docker-compose.release.robot.yml \
+    docker-compose.robots.g23.yml \
+    docker-compose.robots.m20.yml \
     scripts/release/install.sh \
     scripts/release/.env.example \
     scripts/release/robot.ini.example \

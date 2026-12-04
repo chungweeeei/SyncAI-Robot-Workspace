@@ -398,7 +398,8 @@ Two more stages make the image a robot runs **without a checkout** (2026-11;
 arm64 only): `dev` → `builder` (`COPY src/`, `scripts/build.sh` with
 `BUILD_SYMLINK=0`, skipping `direct_visual_lidar_calibration` and
 `vizionsdk_ros2`; never shipped) and `runtime-base` → **`release`** (the
-builder's `install/`, `config/sessions/`, `config/cyclonedds.xml`, a
+builder's `install/`, `config/sessions/`, `config/cyclonedds.xml` and the
+M20's `config/models/m20/fastdds.xml`, a
 `MANIFEST` of every checkout's SHA, and `deploy/` — the compose file,
 `install.sh` and the templates for the host, carried in the image so they are
 never another version). The path is still `/home/syncrobotic/robot_ws`: the
@@ -407,7 +408,9 @@ prefix in. The stage checks itself and a failure fails the build:
 `check_build.sh` (every package a Release build), `check_libs.sh` (`ldd` over
 every ELF in `install/`), `check_runtime.sh` (what is reached by name: byobu,
 multilog, nmcli, the feeder's GStreamer elements, `sys_manager` importing from
-its bytecode-only install, every launch the session specs name). It is built
+its bytecode-only install, every launch the session specs name, and the M20's
+`rmw_fastrtps_cpp` / `drdds` / `syncai_m20_joint_state`, which the G23 smoke
+test never loads). It is built
 **only by `.github/workflows/release.yml`** (manual; weekly without a push),
 which runs the smoke test inside it and pushes
 `ghcr.io/<repo>:release-<YYYYMMDD-HHMM>` — the version is the build time, there
@@ -421,12 +424,22 @@ when editing:
   the host; `config/instances/`, `config/state/`, `config/params/`,
   `config/calibration/`, `map/` and `log/` are the host's and are mounted path
   by path (`docker-compose.release.yml`).
-- **`docker-compose.release.yml` duplicates robot01's service** from
+- **`docker-compose.release.robot.yml` duplicates robot01's service** from
   `docker-compose.robots.yml` (it cannot `include` a file the target does not
-  have): a device, group, mount or environment variable added to one belongs in
-  the other. It has postgres and temporal only, no pgadmin / temporal_ui.
+  have): a mount or environment variable added to one belongs in the other.
+  The model's hardware is **not** duplicated: `docker-compose.release.yml`
+  `include`s it with `docker-compose.robots.<SYNCAI_ROBOT_MODEL>.yml`, the
+  same files development uses, shipped in `deploy/` — a new model's file goes
+  in the Dockerfile's `deploy/` COPY too, and a new model's DDS file in its
+  `config/` COPY. `install.sh` refuses `.env`'s `SYNCAI_ROBOT_MODEL` and the
+  INI's `robot_model` disagreeing. It has postgres and temporal only, no
+  pgadmin / temporal_ui.
+- **The release build needs `scripts/sparse_import.sh`** (`drdds`, which
+  `syncai_driver_manager` needs on every robot): `release.yml` runs it after
+  the vcs imports, and `prepare.sh` does not count its untracked
+  `COLCON_IGNORE`s as a dirty tree.
 - **The backend reads three things from the host that are the image's**:
-  `config/cyclonedds.xml` and, read-only, `src/syncai_controller/params/` and
+  `config/cyclonedds.xml` (and, on an M20, `config/models/m20/fastdds.xml`) and, read-only, `src/syncai_controller/params/` and
   `src/syncai_global_planner/params/` (the settings pages' factory defaults).
   `install.sh` copies them out of the image on every switch; moving or renaming
   either params directory is a cross-repository change, as before.
@@ -802,7 +815,8 @@ something to verify or edit here.
   `FASTRTPS_DEFAULT_PROFILES_FILE`; each RMW reads its own. The profile
   whitelists `127.0.0.1` and the internal LAN's `10.21.31.120` by address
   (Fast DDS 2.6 has no interface names), which keeps DDS off Wi-Fi; UDP only.
-  `rmw_fastrtps_cpp` is installed in the `dev` stage, not `base`.
+  `rmw_fastrtps_cpp` is installed in `runtime-base`, not `base` (so the
+  release image has it).
 - tmpfs `mode:` in compose must be written as an octal literal (`0o1777`) — a
   bare `1777` is parsed as decimal.
 

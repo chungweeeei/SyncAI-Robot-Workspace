@@ -53,9 +53,11 @@ command -v git >/dev/null || die "git is not installed"
 git rev-parse --git-dir >/dev/null 2>&1 || die "not a git checkout: $(pwd)"
 
 # "clean" or "DIRTY" for the checkout at $1. Untracked files count: the
-# builder stage COPYs src/ as it is on disk, tracked or not.
+# builder stage COPYs src/ as it is on disk, tracked or not -- but for the
+# COLCON_IGNOREs sparse_import.sh leaves untracked in sdk_deploy, which the
+# builder's build.sh lays again whatever is on disk.
 tree_state() {
-    if [ -z "$(git -C "$1" status --porcelain 2>/dev/null)" ]; then
+    if [ -z "$(git -C "$1" status --porcelain -- ':(exclude,glob)**/COLCON_IGNORE' 2>/dev/null)" ]; then
         echo clean
     else
         echo DIRTY

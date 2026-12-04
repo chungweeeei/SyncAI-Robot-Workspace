@@ -26,7 +26,11 @@
 #   4. every `ros2 launch <pkg> <file>` in config/sessions/*.yaml exists in
 #      install/. The release skips packages (the Dockerfile's builder stage);
 #      a spec that names one of them would start an empty pane.
-#   5. install/ is what a release should be: no link into src/ or build/ (a
+#   5. the M20's pieces, which the smoke test (a G23 INI on Cyclone) never
+#      loads: rmw_fastrtps_cpp, loaded by name when .env sets SYNCAI_RMW;
+#      drdds and syncai_m20_joint_state, started by bringup.launch.py for
+#      robot_model: m20 only.
+#   6. install/ is what a release should be: no link into src/ or build/ (a
 #      --symlink-install tree that got in), no Python source of sys_manager,
 #      no Rust source of the rclrs nodes.
 #
@@ -87,6 +91,11 @@ EOF
 )
 fi
 
+echo "-- the M20's RMW and packages"
+for pkg in rmw_cyclonedds_cpp rmw_fastrtps_cpp drdds syncai_m20_joint_state; do
+    ros2 pkg prefix "${pkg}" >/dev/null 2>&1 || fail "package '${pkg}' is not installed"
+done
+
 echo "-- install/ carries no source and no link out of itself"
 # The first five of each, through `sed -n "1,5p"` and not `head -n 5`: under
 # pipefail, head closing the pipe early kills find with SIGPIPE and `set -e`
@@ -99,7 +108,7 @@ dangling="$(find "${prefix}" -xtype l | sed -n "1,5p")"
 [ -z "${dangling}" ] || fail "dangling links:"$'\n'"${dangling}"
 py="$(find "${prefix}/syncai_sys_manager" -path '*site-packages/syncai_sys_manager/*' -name '*.py' | sed -n "1,5p")"
 [ -z "${py}" ] || fail "syncai_sys_manager's Python source was installed (InstallNoSource did not run):"$'\n'"${py}"
-for pkg in syncai_driver_manager syncai_robot_state syncai_lio_bridge syncai_camera_feeder; do
+for pkg in syncai_driver_manager syncai_robot_state syncai_lio_bridge syncai_camera_feeder syncai_m20_joint_state; do
     [ -d "${prefix}/${pkg}" ] || { fail "${pkg} is not in ${prefix}/"; continue; }
     [ ! -d "${prefix}/${pkg}/share/${pkg}/rust" ] || fail "${pkg}: its Rust source is in share/${pkg}/rust (build.sh's prune did not run)"
 done

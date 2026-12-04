@@ -25,8 +25,13 @@
 #     map/  log/  data/postgres/  .env
 #
 #   the image's, REPLACED on every switch from inside the image being started
-#     docker-compose.release.yml  attach.sh  MANIFEST
+#     docker-compose.release.yml  docker-compose.release.robot.yml
+#     docker-compose.robots.<model>.yml      every model's hardware layer
+#     attach.sh  MANIFEST
 #     config/cyclonedds.xml                  the backend's CYCLONEDDS_URI
+#     config/models/<model>/*.xml            a model's own DDS file (the M20's
+#                                            Fast DDS), named by .env's
+#                                            SYNCAI_DDS_CONFIG
 #     src/syncai_controller/params/          factory defaults the backend's
 #     src/syncai_global_planner/params/      settings pages show and reset to
 #
@@ -44,10 +49,14 @@
 # database and task queue; POSTGRES_PASSWORD is fixed in data/postgres at the
 # first start. Neither is something to find out was a placeholder afterwards.
 #
+# The robot model is SYNCAI_ROBOT_MODEL in .env, and must equal the INI's
+# [system] robot_model: compose picks the model's hardware layer before
+# anything reads the INI, so this script refuses to start the two disagreeing.
+#
 # Not done here, only checked: docker, the compose plugin, the nvidia runtime,
-# and the udev rules behind /dev/syncai/camera0 -- those carry each robot's
-# own camera serials (src/syncai_sys_manager/udev/99-syncai-devices.rules is
-# robot01's) and are installed by hand.
+# and on a G23 the udev rules behind /dev/syncai/camera0 -- those carry each
+# robot's own camera serials (src/syncai_sys_manager/udev/99-syncai-devices.rules
+# is robot01's) and are installed by hand. An M20 passes no device.
 # =============================================================================
 set -euo pipefail
 
@@ -123,11 +132,16 @@ docker info --format '{{range $name, $_ := .Runtimes}}{{$name}} {{end}}' 2>/dev/
     die "docker has no 'nvidia' runtime -- install the NVIDIA container toolkit (on a Jetson: nvidia-container, from JetPack)."
 getent passwd "${RUN_UID}" >/dev/null || \
     warn "no user with uid ${RUN_UID} on this host; files under ${SYNCAI_HOME} will show a bare number as owner."
-for dev in camera0 camera1; do
-    [ -e "/dev/syncai/${dev}" ] || \
-        warn "/dev/syncai/${dev} does not exist -- compose will refuse to start the robot container." \
-             "Install this robot's udev rules (see docs/release-deployment.md) and replug the camera."
-done
+# Before the first .env exists this is the default, g23; step 6 checks again.
+model="$(get_env SYNCAI_ROBOT_MODEL)"
+model="${model:-g23}"
+if [ "${model}" = g23 ]; then
+    for dev in camera0 camera1; do
+        [ -e "/dev/syncai/${dev}" ] || \
+            warn "/dev/syncai/${dev} does not exist -- compose will refuse to start the robot container." \
+                 "Install this robot's udev rules (see docs/release-deployment.md) and replug the camera."
+    done
+fi
 [ -S /run/dbus/system_bus_socket ] || warn "/run/dbus/system_bus_socket is missing: the wifi services will not work."
 [ -d /run/avahi-daemon ] || warn "/run/avahi-daemon is missing (no avahi-daemon?): <robot_id>.local will not be published."
 
@@ -210,6 +224,8 @@ docker cp "${cid}:${IMAGE_WS}/deploy" "${stage}/deploy" || \
     die "${image_ref} has no ${IMAGE_WS}/deploy -- it is not a release image (the dev image has none)."
 docker cp "${cid}:${IMAGE_WS}/MANIFEST" "${stage}/MANIFEST"
 docker cp "${cid}:${IMAGE_WS}/config/cyclonedds.xml" "${stage}/cyclonedds.xml"
+docker cp "${cid}:${IMAGE_WS}/config/models" "${stage}/models" || \
+    die "${image_ref} has no config/models -- a release from before the M20 was added."
 for pkg in syncai_controller syncai_global_planner; do
     docker cp "${cid}:${IMAGE_WS}/install/${pkg}/share/${pkg}/params" "${stage}/${pkg}_params" || \
         die "${image_ref} has no installed params for ${pkg}."
@@ -221,10 +237,20 @@ put() {
     as_root chown "${RUN_UID}:${RUN_GID}" "$2"
 }
 put "${stage}/deploy/docker-compose.release.yml" "${COMPOSE_FILE}"
+# Every model's layer, not only this robot's: SYNCAI_ROBOT_MODEL can change
+# without a new image. One left behind by an image that had more is stale but
+# never read, since the include names this model's.
+for f in "${stage}"/deploy/docker-compose.release.robot.yml "${stage}"/deploy/docker-compose.robots.*.yml; do
+    put "${f}" "${SYNCAI_HOME}/$(basename "${f}")"
+done
 put "${stage}/deploy/attach.sh"                  "${SYNCAI_HOME}/attach.sh"
 put "${stage}/MANIFEST"                          "${SYNCAI_HOME}/MANIFEST"
 put "${stage}/cyclonedds.xml"                    "${SYNCAI_HOME}/config/cyclonedds.xml"
 as_root chmod +x "${SYNCAI_HOME}/attach.sh"
+# Replaced whole: nothing a robot owns lives under config/models.
+as_root rm -rf "${SYNCAI_HOME}/config/models"
+as_root cp -r "${stage}/models" "${SYNCAI_HOME}/config/models"
+as_root chown -R "${RUN_UID}:${RUN_GID}" "${SYNCAI_HOME}/config/models"
 for pkg in syncai_controller syncai_global_planner; do
     dst="${SYNCAI_HOME}/src/${pkg}/params"
     # Empty the directory, never remove it (see the header).
@@ -232,7 +258,7 @@ for pkg in syncai_controller syncai_global_planner; do
     as_root cp -r "${stage}/${pkg}_params/." "${dst}/"
     as_root chown -R "${RUN_UID}:${RUN_GID}" "${dst}"
 done
-echo "  docker-compose.release.yml, attach.sh, MANIFEST, config/cyclonedds.xml, src/*/params"
+echo "  docker-compose.*.yml, attach.sh, MANIFEST, config/cyclonedds.xml, config/models/, src/*/params"
 
 # --- 5. the robot's own files, once ---------------------------------------------
 pending=0
@@ -267,20 +293,36 @@ install.sh: stopped before starting anything -- this robot is not configured yet
 
   ${ini}
       [system] robot_id      this robot's name (node namespace, mDNS name)
-      [sensor.lidar] type    mid360 or mid360s -- a wrong type gives no point
-                             cloud and no error
-      [sensor.lidar] ip      the lidar's address
+      [system] robot_model   g23 or m20 -- the same as SYNCAI_ROBOT_MODEL below
+      [sensor.lidar] type    G23: mid360 or mid360s -- a wrong type gives no
+                             point cloud and no error
+      [sensor.lidar] ip      G23: the lidar's address
+                             (M20: delete the [sensor.lidar] section)
       [map] name             leave empty: the first map is made from the console
 
   ${ENV_FILE}
+      SYNCAI_ROBOT_MODEL     g23 or m20; an M20 also takes the three DDS lines
+                             the file shows for it
       POSTGRES_PASSWORD      fixed in data/postgres at the first start; the
                              backend's own .env must carry the same one
-      VIDEO_GID / AUDIO_GID  \`getent group video audio\` on this host
+      VIDEO_GID / AUDIO_GID  G23: \`getent group video audio\` on this host
 
 Replace every CHANGE_ME, then run this script again.
 EOF
     exit 3
 fi
+
+# The model compose builds the container for, against the one every launch
+# reads: an M20 started on the G23's layer fails on its missing cameras, a
+# G23 on the M20's comes up with no camera and on the wrong DDS.
+model="$(get_env SYNCAI_ROBOT_MODEL)"
+model="${model:-g23}"
+ini_model="$(sed -n 's/^robot_model[[:space:]]*[:=][[:space:]]*//p' "${ini}" | sed -n "1,1p")"
+ini_model="${ini_model:-g23}"
+[ "${model}" = "${ini_model}" ] || \
+    die "SYNCAI_ROBOT_MODEL=${model} in ${ENV_FILE}, but robot_model: ${ini_model} in ${ini}. Make them equal."
+[ -f "${SYNCAI_HOME}/docker-compose.robots.${model}.yml" ] || \
+    die "${image_ref} has no docker-compose.robots.${model}.yml -- it does not know robot model '${model}'."
 
 # Every image the compose file names has to be on this machine already: a
 # robot in a plant cannot pull, and `up` would sit on a registry it cannot

@@ -1,0 +1,81 @@
+# The robot service of docker-compose.release.yml, which `include`s it with the
+# model's hardware on top: docker-compose.robots.<SYNCAI_ROBOT_MODEL>.yml, the
+# same two files development uses (devices and groups for the G23, nothing for
+# the M20). Both are carried in the image's deploy/ beside this one.
+#
+# This is docker-compose.robots.yml's robot01 with four differences, and the
+# two have to be kept in step by hand (the reasons behind each mount and
+# variable are written out there, once, and not repeated here):
+#   - image, not build: ${SYNCAI_IMAGE}, which install.sh writes into .env
+#   - no workspace mount. install/, config/sessions/ and the DDS files are in
+#     the image; only what a robot owns is mounted, path by path
+#   - no X11 (DISPLAY, the socket, the xauth cookie): nothing in the release
+#     opens a window -- the calibration GUI is not in it
+#   - user 1000:1000 fixed rather than ${UID}:${GID}: no file here is created
+#     in a developer's checkout, and the image's HOME belongs to uid 1000
+#
+# The service is named robot01, as robot01's container is, so that the model
+# files apply to it unchanged. It is the container's name, not the robot's:
+# that is [system] robot_id in the INI.
+
+services:
+  robot01:
+    # No default: a robot started on "whatever image is there" is the mistake
+    # this whole arrangement exists to rule out.
+    image: ${SYNCAI_IMAGE:?SYNCAI_IMAGE is not set -- run install.sh, which writes it to .env}
+    container_name: robot01
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    security_opt:
+      - apparmor=unconfined
+    stdin_open: true
+    tty: true
+    network_mode: host
+    ipc: host
+    runtime: nvidia
+    environment:
+      # The DDS three, set together in .env (the M20: Fast DDS on the vendor's
+      # domain 0, models/m20/fastdds.xml). SYNCAI_-prefixed for the host
+      # shell's ROS_DOMAIN_ID=69 trap; docker-compose.robots.yml has why.
+      ROS_DOMAIN_ID: "${SYNCAI_ROS_DOMAIN_ID:-1}"
+      RMW_IMPLEMENTATION: ${SYNCAI_RMW:-rmw_cyclonedds_cpp}
+      CYCLONEDDS_URI: /home/syncrobotic/robot_ws/config/${SYNCAI_DDS_CONFIG:-cyclonedds.xml}
+      FASTRTPS_DEFAULT_PROFILES_FILE: /home/syncrobotic/robot_ws/config/${SYNCAI_DDS_CONFIG:-cyclonedds.xml}
+      ROS_LOG_DIR: /tmp/ros_log
+      RCUTILS_COLORIZED_OUTPUT: "0"
+      PYTHONUNBUFFERED: "1"
+      NVIDIA_VISIBLE_DEVICES: all
+      NVIDIA_DRIVER_CAPABILITIES: all
+    # devices, device_cgroup_rules, group_add and the /dev/syncai mount are the
+    # model's hardware: docker-compose.robots.<SYNCAI_ROBOT_MODEL>.yml.
+    volumes:
+      - type: tmpfs
+        target: /tmp/ros_log
+        tmpfs:
+          size: 134217728 # 128 MiB
+          mode: 0o1777
+      # --- what the robot owns ------------------------------------------
+      # The instance INI over the fixed path every launch file reads.
+      # Read-write and a single file: the backend's map switch rewrites its
+      # [map] name line in place, through its own mount of the same file. A
+      # name with no file on the host is mounted as an empty directory,
+      # silently -- install.sh creates the file before the first `up`.
+      - ./config/instances/${ROBOT_INSTANCE:-robot}.ini:/home/syncrobotic/robot_ws/config/system.ini
+      # The localizer's last trusted pose (last_pose.json), so a robot shut
+      # down on 2F boots on 2F.
+      - ./config/state:/home/syncrobotic/robot_ws/config/state
+      # The settings pages' overlays, written by the backend, loaded by the
+      # controller's and the planner's launch after their factory params.
+      - ./config/params:/home/syncrobotic/robot_ws/config/params
+      # The camera's intrinsics, made on this robot.
+      - ./config/calibration:/home/syncrobotic/robot_ws/config/calibration
+      # Maps: read by the localizer and Octo3D, written by pgo_node and
+      # clean_map. MUST be the directory the backend mounts as its map/.
+      - ./map:/home/syncrobotic/robot_ws/map
+      # multilog's per-pane logs (log/stack/<robot_id>/...), on the host so
+      # they survive the container being replaced by the next release.
+      - ./log:/home/syncrobotic/robot_ws/log
+      # --- the host's services --------------------------------------------
+      - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket:ro
+      - /run/avahi-daemon:/run/avahi-daemon:ro

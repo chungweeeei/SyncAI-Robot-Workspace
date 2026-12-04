@@ -5,7 +5,9 @@ robot in a plant with no outside network is the case it is built for. The
 pieces are the Dockerfile's `release` stage, `.github/workflows/release.yml`,
 `docker-compose.release.yml` and `scripts/release/`.
 
-**arm64 only** (the robots are Jetsons). The backend and the console are other
+**arm64 only** (the robots are Jetsons). **One image for every robot model**
+(the G23 and the M20): the model is `[system] robot_model` in the INI and
+`SYNCAI_ROBOT_MODEL` in `.env`, which must agree. The backend and the console are other
 repositories with their own images; nothing here builds or carries them.
 
 ## What a release is
@@ -17,8 +19,9 @@ time, `YYYYMMDD-HHMM` in Asia/Taipei. It is about 1.7 GB (the dev image is
 - `install/` — a Release build without `--symlink-install`, so no link into a
   source tree, and without `direct_visual_lidar_calibration` and
   `vizionsdk_ros2`;
-- `config/sessions/*.yaml` and `config/cyclonedds.xml`, which belong to a
-  version of the code rather than to a robot;
+- `config/sessions/*.yaml`, `config/cyclonedds.xml` and the M20's
+  `config/models/m20/fastdds.xml`, which belong to a version of the code
+  rather than to a robot;
 - `MANIFEST` — the commit of this repository and of every checkout under
   `src/` it was built from (`dependencies.repos` follows branches, so this is
   the only record);
@@ -40,8 +43,8 @@ also what the backend's compose mounts as `ROBOT_WS`:
 | `config/params/` | the robot's | the backend (settings pages) |
 | `config/calibration/` | the robot's | the calibration procedure |
 | `map/`, `log/`, `data/postgres/`, `.env` | the robot's | the stack, postgres, you |
-| `docker-compose.release.yml`, `attach.sh`, `MANIFEST` | the image's | `install.sh`, on every switch |
-| `config/cyclonedds.xml` | the image's | `install.sh` — the backend reads it |
+| `docker-compose.release.yml`, `docker-compose.release.robot.yml`, `docker-compose.robots.<model>.yml`, `attach.sh`, `MANIFEST` | the image's | `install.sh`, on every switch |
+| `config/cyclonedds.xml`, `config/models/` | the image's | `install.sh` — the backend reads the one `.env` names |
 | `src/syncai_controller/params/`, `src/syncai_global_planner/params/` | the image's | `install.sh` — the factory defaults the backend's settings pages show |
 
 `install.sh` never touches a file of the first kind once it exists, and
@@ -93,7 +96,7 @@ The host needs, and `install.sh` checks but does not install:
   JetPack).
 - `avahi-daemon` and NetworkManager, for `<robot_id>.local` and the wifi
   services.
-- **This robot's udev rules**, so that `/dev/syncai/camera0` and `camera1`
+- **A G23 only: this robot's udev rules**, so that `/dev/syncai/camera0` and `camera1`
   exist — compose refuses to start the robot container without them. The rules
   match each camera by its USB serial, so the file in the image is robot01's
   and has to be edited:
@@ -120,12 +123,15 @@ Then, from the copied bundle directory:
 
 The first run stops before starting anything and names two files to fill in:
 
-- `/opt/syncai/config/instances/robot.ini` — `robot_id`, the lidar's `type`
-  (`mid360` / `mid360s`; a wrong one gives no point cloud and no error) and
-  `ip`. Leave `[map] name:` empty: AUTO comes up without a map, and the first
-  one is made from the console.
-- `/opt/syncai/.env` — `POSTGRES_PASSWORD` (fixed in `data/postgres` at the
-  first start), `VIDEO_GID` / `AUDIO_GID` (`getent group video audio`).
+- `/opt/syncai/config/instances/robot.ini` — `robot_id`, `robot_model`
+  (`g23` / `m20`), and on a G23 the lidar's `type` (`mid360` / `mid360s`; a
+  wrong one gives no point cloud and no error) and `ip` — an M20 deletes the
+  `[sensor.lidar]` section. Leave `[map] name:` empty: AUTO comes up without
+  a map, and the first one is made from the console.
+- `/opt/syncai/.env` — `SYNCAI_ROBOT_MODEL` (the INI's `robot_model`; an M20
+  also uncomments the three DDS lines below it: Fast DDS on domain 0),
+  `POSTGRES_PASSWORD` (fixed in `data/postgres` at the first start), and on a
+  G23 `VIDEO_GID` / `AUDIO_GID` (`getent group video audio`).
 
 ```bash
 ./install.sh          # again: starts postgres, temporal and the robot container
@@ -134,7 +140,20 @@ The first run stops before starting anything and names two files to fill in:
 It ends by calling `/<robot_id>/get_mode` and printing the answer; AUTO is 2.
 
 The backend, from its own repository, needs `ROBOT_WS=/opt/syncai` in its
-`.env`, the same `ROBOT_INSTANCE` and the same postgres credentials.
+`.env`, the same `ROBOT_INSTANCE` and the same postgres credentials — and on
+an M20 the same RMW, domain and DDS file (`models/m20/fastdds.xml`, under
+`/opt/syncai/config/`), or it discovers nothing.
+
+### An M20
+
+What differs, besides the INI and `.env` above: no udev rules and no device
+(the cameras, lidars and speaker are the vendor's computers'); the Fast DDS
+profile whitelists this host's address on the M20's internal LAN
+(`10.21.31.120`) — a host given another address there needs a release with
+that line changed. The release has never run on an M20 yet; after its first
+install also check that `/LIDAR/POINTS_UDP` and `/IMU` arrive
+(`ros2 topic hz` in `attach.sh`) and that the legs move in the console
+(`syncai_m20_joint_state`).
 
 ## 4. Update
 

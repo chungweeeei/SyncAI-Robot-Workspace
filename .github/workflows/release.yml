@@ -74,6 +74,9 @@ jobs:
           "$RUNNER_TEMP/vcs/bin/pip" install --quiet 'setuptools<81' vcstool==0.3.0
           "$RUNNER_TEMP/vcs/bin/vcs" import --recursive --input third-party.repos
           "$RUNNER_TEMP/vcs/bin/vcs" import --input dependencies.repos
+          # sdk_deploy (drdds, the M20's message types, which
+          # syncai_driver_manager needs on every robot): not vcstool's.
+          scripts/sparse_import.sh
 
       # Refuses a dirty tree, picks the version, writes .release-manifest (the
       # SHA of every checkout -- dependencies.repos follows branches, so this

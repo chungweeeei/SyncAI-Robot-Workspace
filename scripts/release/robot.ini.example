@@ -1,5 +1,7 @@
 [system]
 robot_id: CHANGE_ME
+# g23 or m20, the same as SYNCAI_ROBOT_MODEL in /opt/syncai/.env.
+robot_model: g23
 
 [map]
 name:
@@ -11,6 +13,7 @@ y: 0.0
 z: 0.0
 yaw: 0.0
 
+# The G23's Livox. An M20 (its lidars are the vendor's): delete this section.
 [sensor.lidar]
 type: mid360
 ip: CHANGE_ME

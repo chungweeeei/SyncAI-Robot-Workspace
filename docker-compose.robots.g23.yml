@@ -2,6 +2,8 @@
 # SYNCAI_ROBOT_MODEL (.env) is g23 or unset -- docker-compose.yml's include
 # picks docker-compose.robots.<model>.yml. Every robot before the M20 was a G23,
 # so this is what robot01 always had.
+# Also shipped in the release image (deploy/) and laid over
+# docker-compose.release.robot.yml there, so the service name stays robot01.
 services:
   robot01:
     devices:
