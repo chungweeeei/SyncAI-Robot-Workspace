@@ -512,6 +512,75 @@ then on an arm64 runner builds the robot image and the workspace, runs
 `test_wifi_manager.py`, and smoke-tests every pane of the three session specs
 against a generated 3D fixture map (`.github/scripts/smoke_test.sh`).
 
+## Deploying to a robot (release image)
+
+Everything above runs the stack from a checkout. A production robot runs the
+**release image** instead: `install/` built Release, the session specs, the DDS
+files and the host-side deploy files, with no source tree. One arm64 image
+serves every robot model (G23 and M20). The full procedure, including moving a
+development robot over and back, is `docs/release-deployment.md`.
+
+```mermaid
+flowchart LR
+  A["GitHub Actions<br/>release workflow"] -->|"ghcr.io release-VERSION"| B["laptop<br/>save_bundle.sh"]
+  B -->|"USB: dist/syncai_VERSION"| C["robot<br/>install.sh"]
+  C --> D["/opt/syncai"]
+```
+
+**1. Build** — GitHub → Actions → **release** → Run workflow. The workflow
+builds the image, checks it (`check_build.sh` / `check_libs.sh` /
+`check_runtime.sh`), smoke-tests every session spec inside it and pushes
+`ghcr.io/<owner>/<repo>:release-<YYYYMMDD-HHMM>`. The version is the build
+time. Every `dependencies.repos` repository's `dev` branch is taken as it stands.
+
+**2. Bundle** (a laptop with network access, `docker login ghcr.io` if private):
+
+```bash
+scripts/release/save_bundle.sh <version>               # an update
+scripts/release/save_bundle.sh <version> --with-infra  # a first install (adds postgres + temporal)
+```
+
+Copy `dist/syncai_<version>/` to the robot. A robot that reaches the registry
+can skip this: `./install.sh --image ghcr.io/<owner>/<repo>:release-<version>`.
+
+**3. First install** (on the robot, from the bundle directory, as uid 1000 or
+root; needs Docker + compose v2, the `nvidia` runtime, avahi and
+NetworkManager):
+
+```bash
+./install.sh    # loads the image, creates /opt/syncai, then STOPS
+# fill in the two files it names:
+#   /opt/syncai/config/instances/robot.ini   robot_id, robot_model,
+#                                            [sensor.lidar] type + ip (G23; an M20 deletes the section)
+#   /opt/syncai/.env                         SYNCAI_ROBOT_MODEL (= robot_model), POSTGRES_PASSWORD,
+#                                            G23: VIDEO_GID / AUDIO_GID
+#                                            M20: uncomment its three DDS lines (Fast DDS, domain 0)
+./install.sh    # starts postgres, temporal and the robot; prints get_mode (AUTO = 2)
+```
+
+A G23 also needs its own camera udev rules installed between the two runs
+(the image carries robot01's; the doc has the commands). The backend, from its
+own repository, needs `ROBOT_WS=/opt/syncai`, the same `ROBOT_INSTANCE` and
+postgres credentials, and on an M20 the same RMW, domain and DDS file.
+
+**4. Update / roll back** — lie the robot down first; the whole stack restarts.
+
+```bash
+./install.sh               # from a new bundle
+./install.sh --rollback    # back to the image that ran before (SYNCAI_IMAGE_PREVIOUS)
+```
+
+Maps, logs, the INI, the parameter overlays and the database are the robot's
+and are never touched; the compose files, `config/cyclonedds.xml`,
+`config/models/` and the controller / planner factory params are the image's
+and are replaced on every switch. On a running robot:
+
+```bash
+cat /opt/syncai/MANIFEST                                  # what is installed
+/opt/syncai/attach.sh                                     # the live byobu session
+docker compose -f /opt/syncai/docker-compose.release.yml ps
+```
+
 ## Notes
 
 - **Non-lifecycle by design** — there is no lifecycle manager; servers are
