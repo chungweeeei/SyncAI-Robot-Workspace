@@ -81,6 +81,11 @@ MULTILOG_ARGS = "t s16777215 n100 '!gzip'"
 BYOBU_TIMEOUT = 10.0
 
 
+def windows_for_model(windows: list, model: str) -> list:
+    """The windows of a spec this robot model runs: no `models` key = every model."""
+    return [w for w in windows if "models" not in w or model in w["models"]]
+
+
 class NodeManager:
     """Brings the robot stack up and down as a byobu session, one per mode.
 
@@ -111,6 +116,7 @@ class NodeManager:
                 sleep: <seconds to delay before cmd>       # optional
                 log:   <multilog dir name>                 # optional
                 enter: <bool, default true>                # optional
+            models: [<robot_model>, ...]   # optional; absent = every model
 
     `sleep` is how the startup ordering is encoded — there is no lifecycle
     manager in this stack, so LIO must be up before lio_bridge, which must be
@@ -398,10 +404,19 @@ class NodeManager:
             )
             return
 
-        windows = spec.get("windows") or []
+        model = self._conf_manager.get_robot_model()
+        declared = spec.get("windows") or []
+        windows = windows_for_model(declared, model)
+        skipped = [w.get("name") for w in declared if w not in windows]
+        if skipped:
+            self._logger.info(
+                f"[NodeManager][launch_session] Skipping windows {skipped}: "
+                f"not for robot_model '{model}'"
+            )
         if not windows:
             self._logger.error(
-                f"[NodeManager][launch_session] {spec_path} declares no windows"
+                f"[NodeManager][launch_session] {spec_path} declares no windows "
+                f"for robot_model '{model}'"
             )
             return
 
